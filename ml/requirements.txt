@@ -1,0 +1,7 @@
+# Full ML toolchain (training + evaluation). Installs torch via ultralytics.
+ultralytics>=8.3.0
+numpy>=1.24
+pyyaml>=6.0
+pillow>=10.0
+pydantic>=2.5
+pytest>=8.0

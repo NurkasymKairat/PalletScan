@@ -1,0 +1,185 @@
+"""Shared helpers for the evaluation scripts: backend access, label/detection I/O, formatting."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+ML_DIR = Path(__file__).resolve().parents[1]
+REPO_DIR = ML_DIR.parent
+BACKEND_DIR = REPO_DIR / "backend"
+EVAL_DIR = ML_DIR / "eval"
+DATA_DIR = EVAL_DIR / "data"
+RESULTS_DIR = EVAL_DIR / "results"
+DEFAULT_TEST_DIR = ML_DIR / "datasets" / "pallets" / "test"
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+
+if str(ML_DIR) not in sys.path:
+    sys.path.insert(0, str(ML_DIR))
+
+from pallet_classes import CLASS_NAMES, class_to_type_grade, type_grade_to_class  # noqa: E402
+
+
+# --------------------------------------------------------------------------- #
+# Backend (lazy; only needed for --source yolo and the listing/pricing evals)
+# --------------------------------------------------------------------------- #
+def _backend_import(module: str):
+    if str(BACKEND_DIR) not in sys.path:
+        sys.path.insert(0, str(BACKEND_DIR))
+    import importlib
+
+    try:
+        return importlib.import_module(module)
+    except ImportError as e:
+        raise SystemExit(f"ERROR: cannot import {module} from {BACKEND_DIR} ({e}). "
+                         "Install backend requirements or use --source predictions.") from e
+
+
+def backend_detect() -> Callable:
+    return _backend_import("app.detector").detect
+
+
+def backend_extract_listing() -> Callable:
+    return _backend_import("app.llm").extract_listing
+
+
+def backend_price_lot() -> Callable:
+    return _backend_import("app.pricing").price_lot
+
+
+def backend_detection_factory() -> Callable[[dict], Any]:
+    """Builds app.schemas.Detection objects from plain dicts (for pricing from labels)."""
+    Detection = _backend_import("app.schemas").Detection
+    return lambda d: Detection.model_validate(d)
+
+
+# --------------------------------------------------------------------------- #
+# Conversions
+# --------------------------------------------------------------------------- #
+def to_dict(obj: Any) -> dict:
+    """Pydantic model / dataclass / namespace / dict -> plain dict."""
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    if hasattr(obj, "__dict__"):
+        return {k: (to_dict(v) if hasattr(v, "__dict__") or hasattr(v, "model_dump") else v)
+                for k, v in vars(obj).items()}
+    raise TypeError(f"cannot convert {type(obj).__name__} to dict")
+
+
+def detection_to_item(det: Any) -> dict:
+    """Detection (schema object or dict) -> {"box": (x1,y1,x2,y2), "cls": int, "confidence": float}."""
+    d = to_dict(det)
+    b = d["box"]
+    b = to_dict(b) if not isinstance(b, (list, tuple)) else {"x1": b[0], "y1": b[1], "x2": b[2], "y2": b[3]}
+    return {
+        "box": (float(b["x1"]), float(b["y1"]), float(b["x2"]), float(b["y2"])),
+        "cls": type_grade_to_class(str(d["type"]), str(d["grade"])),
+        "confidence": float(d.get("confidence", 1.0) if d.get("confidence") is not None else 1.0),
+    }
+
+
+def item_to_detection_dict(item: dict, idx: int) -> dict:
+    """Inverse of detection_to_item, in the backend Detection schema shape."""
+    t, g = class_to_type_grade(item["cls"])
+    x1, y1, x2, y2 = item["box"]
+    return {"id": idx, "box": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "type": t, "grade": g,
+            "confidence": float(item.get("confidence", 1.0))}
+
+
+def read_yolo_labels(label_path: Path, width: int, height: int) -> list[dict]:
+    """YOLO normalized label file -> items with absolute pixel boxes. Missing file = no pallets."""
+    items = []
+    if not label_path.exists():
+        return items
+    for line in label_path.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) != 5:
+            continue
+        cls = int(float(parts[0]))
+        xc, yc, w, h = (float(v) for v in parts[1:])
+        items.append({"box": ((xc - w / 2) * width, (yc - h / 2) * height,
+                              (xc + w / 2) * width, (yc + h / 2) * height), "cls": cls, "confidence": 1.0})
+    return items
+
+
+def image_size(path: Path) -> tuple[int, int]:
+    """(width, height) after applying EXIF orientation, as Ultralytics does for labels."""
+    from PIL import Image
+
+    with Image.open(path) as im:
+        w, h = im.size
+        try:
+            orientation = im.getexif().get(0x0112, 1)
+        except Exception:
+            orientation = 1
+    return (h, w) if orientation in (5, 6, 7, 8) else (w, h)
+
+
+def load_image(path: Path):
+    """Open a photo the way the app receives it: EXIF-oriented RGB PIL image."""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as im:
+        return ImageOps.exif_transpose(im).convert("RGB")
+
+
+def list_images(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS and p.is_file())
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
+            line = line.strip()
+            if not line or line.startswith("//"):
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                raise SystemExit(f"ERROR: {path}:{lineno}: invalid JSON ({e})") from e
+    return rows
+
+
+def resolve_path(p: str | None, base: Path) -> Path | None:
+    """Relative paths in data files are resolved against the file's folder, then the repo root."""
+    if not p:
+        return None
+    path = Path(p)
+    if path.is_absolute():
+        return path
+    for root in (base, REPO_DIR, Path.cwd()):
+        if (root / path).exists():
+            return root / path
+    return base / path
+
+
+# --------------------------------------------------------------------------- #
+# Formatting
+# --------------------------------------------------------------------------- #
+def fmt(v: Any, pct: bool = False, digits: int = 2) -> str:
+    if v is None:
+        return "-"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, (int, float)):
+        return f"{100 * v:.1f}%" if pct else (f"{v:.{digits}f}" if isinstance(v, float) else str(v))
+    return str(v)
+
+
+def md_table(header: list[str], rows: list[list[Any]]) -> str:
+    lines = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
+    lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    return "\n".join(lines)
+
+
+def write_outputs(metrics: dict, markdown: str, out_json: Path | None, out_md: Path | None) -> None:
+    for path, content in ((out_json, json.dumps(metrics, indent=2, ensure_ascii=False)), (out_md, markdown)):
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content + "\n", encoding="utf-8")

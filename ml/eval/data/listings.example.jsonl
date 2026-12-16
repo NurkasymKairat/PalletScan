@@ -1,0 +1,5 @@
+{"id": "example01", "text": "Продам европоддоны б/у, 1 сорт, 120 шт. Город Алматы, самовывоз. Цена за всё 360 000 тг.", "expected": {"claimed_quantity": 120, "city": "Алматы", "seller_price": 360000}}
+{"id": "example02", "text": "Поддоны стандартные 1000х1200, около 80 штук, часть требует ремонта. Астана, район промзоны. 2500 тенге за штуку, всего 200000 тг за партию.", "expected": {"claimed_quantity": 80, "city": "Астана", "seller_price": 200000}}
+{"id": "example03", "text": "Euro pallets EPAL, used, grade 2. 45 pcs. Shymkent. Price for the whole lot: 157 500 KZT.", "expected": {"claimed_quantity": 45, "city": "Shymkent", "seller_price": 157500}}
+{"id": "example04", "text": "Отдам паллеты, количество уточняйте, г. Караганда. Цена договорная.", "expected": {"claimed_quantity": null, "city": "Караганда", "seller_price": null}}
+{"id": "example05", "text": "Поддоны деревянные б/у, 2 сорт, 60 шт, по 2 000 тг/шт (120 тыс. за все). Самовывоз, Алматинская обл., Каскелен.", "expected": {"claimed_quantity": 60, "city": "Каскелен", "seller_price": 120000}}

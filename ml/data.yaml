@@ -1,0 +1,18 @@
+# Ultralytics dataset config for PalletScan.
+# `path` is relative to the repository root; train.py resolves it to an
+# absolute path before training. prepare_dataset.py also writes a copy with an
+# absolute path to ml/datasets/pallets/data.yaml (handy in Colab).
+path: ml/datasets/pallets
+train: train/images
+val: val/images
+test: test/images
+
+nc: 6
+# Fixed order - must match backend/app/detector.py. Never reorder.
+names:
+  0: euro_grade_1
+  1: euro_grade_2
+  2: euro_needs_repair
+  3: standard_grade_1
+  4: standard_grade_2
+  5: standard_needs_repair

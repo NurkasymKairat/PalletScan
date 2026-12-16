@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""End-to-end price evaluation: photo -> detect -> extract listing -> price_lot vs expert price.
+
+Input: JSONL, one lot per line:
+    {"id": "lot01",
+     "photo": "photos/lot01.jpg",          # optional, needed for the vision pipeline
+     "labels": "labels/lot01.txt",         # optional YOLO ground-truth labels of that photo
+     "text": "<OLX listing text>",
+     "expert_price": 450000}               # expert's fair purchase price for the whole lot, KZT
+
+Relative paths are resolved against the JSONL file's folder, then the repository root.
+
+Two scores are reported:
+  vision pipeline       detections from app.detector.detect(photo)
+  ground-truth labels   detections built from the labels file (perfect vision)
+The gap between them is the error caused by the detector; what remains in the
+ground-truth row is caused by listing extraction and the price table.
+
+Example:
+    python ml/eval/eval_pricing.py --data ml/eval/data/lots.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from eval.common import (DATA_DIR, RESULTS_DIR, fmt, image_size, item_to_detection_dict,  # noqa: E402
+                         load_image, md_table, read_jsonl, read_yolo_labels, resolve_path, to_dict,
+                         write_outputs)
+from eval.metrics import price_metrics, relative_error, within_pct  # noqa: E402
+
+TOL = 0.10
+NOMINAL_SIZE = (1000, 1000)  # used for label->box conversion when the photo is not available
+
+
+def gt_detections(label_path: Path, photo: Path | None, factory: Callable[[dict], Any]) -> list[Any]:
+    w, h = image_size(photo) if photo is not None and photo.exists() else NOMINAL_SIZE
+    return [factory(item_to_detection_dict(it, i)) for i, it in enumerate(read_yolo_labels(label_path, w, h))]
+
+
+def _suggested(result: Any) -> float | None:
+    v = to_dict(result).get("suggested_price")
+    return None if v is None else float(v)
+
+
+def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_listing: Callable,
+        price_lot: Callable, detection_factory: Callable[[dict], Any] = lambda d: d, tol: float = TOL,
+        log=print) -> dict:
+    per_lot, vision_pairs, gt_pairs = [], [], []
+    for row in rows:
+        lot_id = row.get("id")
+        expert = float(row["expert_price"])
+        photo = resolve_path(row.get("photo"), base_dir)
+        labels = resolve_path(row.get("labels"), base_dir)
+        rec: dict[str, Any] = {"id": lot_id, "expert_price": expert}
+        try:
+            listing = extract_listing(row.get("text", ""))
+            rec["listing"] = to_dict(listing)
+        except Exception as e:
+            log(f"WARNING: {lot_id}: listing extraction failed ({e}); pricing without listing")
+            listing, rec["listing_error"] = None, str(e)
+
+        if photo is not None and detect is not None:
+            try:
+                dets = detect(load_image(photo))
+                res = price_lot(dets, listing)
+                rec.update(vision_count=len(dets), vision_price=_suggested(res),
+                           vision_verdict=to_dict(res).get("verdict"))
+            except Exception as e:
+                log(f"WARNING: {lot_id}: vision pipeline failed ({type(e).__name__}: {e})")
+                rec.update(vision_count=None, vision_price=None, vision_error=str(e))
+            vision_pairs.append((rec["vision_price"], expert))
+            rec["vision_rel_error"] = relative_error(rec["vision_price"], expert)
+            rec["vision_within"] = rec["vision_price"] is not None and within_pct(rec["vision_price"], expert, tol)
+
+        if labels is not None:
+            try:
+                dets = gt_detections(labels, photo, detection_factory)
+                res = price_lot(dets, listing)
+                rec.update(gt_count=len(dets), gt_price=_suggested(res))
+            except Exception as e:
+                log(f"WARNING: {lot_id}: ground-truth pricing failed ({type(e).__name__}: {e})")
+                rec.update(gt_count=None, gt_price=None, gt_error=str(e))
+            gt_pairs.append((rec["gt_price"], expert))
+            rec["gt_rel_error"] = relative_error(rec["gt_price"], expert)
+            rec["gt_within"] = rec["gt_price"] is not None and within_pct(rec["gt_price"], expert, tol)
+        per_lot.append(rec)
+    return {"n_lots": len(rows), "tolerance": tol,
+            "vision": price_metrics(vision_pairs, tol), "ground_truth_labels": price_metrics(gt_pairs, tol),
+            "per_lot": per_lot}
+
+
+def to_markdown(m: dict, title: str = "Pricing") -> str:
+    key = f"within_{int(round(m['tolerance'] * 100))}pct_rate"
+    out = [f"### {title}", ""]
+    if m.get("data"):
+        out += [f"Data: `{m['data']}`, lots: {m['n_lots']}", ""]
+    rows = []
+    for label, k in (("Photo -> detector -> price", "vision"), ("Ground-truth labels -> price", "ground_truth_labels")):
+        s = m[k]
+        rows.append([label, s["n_lots"], fmt(s[key], pct=True),
+                     fmt(s["median_abs_pct_error"], digits=1) + ("%" if s["median_abs_pct_error"] is not None else ""),
+                     fmt(s["mean_signed_pct_error"], digits=1) + ("%" if s["mean_signed_pct_error"] is not None else "")])
+    out.append(md_table(["Pipeline", "Lots", f"Within +-{int(round(m['tolerance'] * 100))}% of expert",
+                         "Median abs % error", "Mean signed % error"], rows))
+    lot_rows = [[r["id"], fmt(r["expert_price"], digits=0), fmt(r.get("vision_price"), digits=0),
+                 fmt(r.get("gt_price"), digits=0), fmt(r.get("vision_count")), fmt(r.get("gt_count"))]
+                for r in m["per_lot"]]
+    out += ["", md_table(["Lot", "Expert", "Suggested (vision)", "Suggested (GT labels)", "Count (vision)",
+                          "Count (GT)"], lot_rows)]
+    return "\n".join(out)
+
+
+def default_data_path() -> Path:
+    real = DATA_DIR / "lots.jsonl"
+    return real if real.exists() else DATA_DIR / "lots.example.jsonl"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=None,
+                    help="JSONL file (default: eval/data/lots.jsonl, else lots.example.jsonl)")
+    ap.add_argument("--no-vision", action="store_true", help="only price from ground-truth labels (no detector)")
+    ap.add_argument("--tolerance", type=float, default=TOL)
+    ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
+    a = ap.parse_args(argv)
+    data = (a.data or default_data_path()).resolve()
+    from eval.common import (backend_detect, backend_detection_factory, backend_extract_listing,
+                             backend_price_lot)
+
+    metrics = run(read_jsonl(data), data.parent,
+                  detect=None if a.no_vision else backend_detect(),
+                  extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
+                  detection_factory=backend_detection_factory(), tol=a.tolerance)
+    metrics["data"] = str(data)
+    md = to_markdown(metrics)
+    write_outputs(metrics, md, a.out_dir / "pricing.json", a.out_dir / "pricing.md")
+    print(md)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Fine-tune an Ultralytics YOLO detector on the PalletScan dataset.
+
+After training, the best checkpoint is copied to backend/models/pallet.pt and a
+sidecar backend/models/pallet.json records date, dataset counts, arguments and
+validation metrics.
+
+Examples
+--------
+    python ml/train.py                                  # yolo11n, 100 epochs, auto device
+    python ml/train.py --epochs 150 --batch 8 --device cpu
+    python ml/train.py --device 0 --imgsz 960           # Colab GPU
+    python ml/train.py --dry-run                        # check paths/dataset without training
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import platform
+import shutil
+import sys
+from pathlib import Path
+
+ML_DIR = Path(__file__).resolve().parent
+REPO_DIR = ML_DIR.parent
+if str(ML_DIR) not in sys.path:
+    sys.path.insert(0, str(ML_DIR))
+
+from pallet_classes import CLASS_NAMES  # noqa: E402
+from prepare_dataset import dataset_counts  # noqa: E402
+
+DEFAULT_OUT = REPO_DIR / "backend" / "models" / "pallet.pt"
+
+
+def resolve_data_yaml(data: Path, run_root: Path) -> tuple[Path, Path]:
+    """Write a copy of the data yaml with an absolute dataset path.
+
+    Relative `path:` values are resolved against the repository root, then the
+    yaml's own folder. Returns (resolved yaml path, dataset root).
+    """
+    import yaml
+
+    cfg = yaml.safe_load(data.read_text(encoding="utf-8")) or {}
+    root = Path(cfg.get("path") or data.parent)
+    if not root.is_absolute():
+        for base in (REPO_DIR, data.parent, Path.cwd()):
+            if (base / root).exists():
+                root = base / root
+                break
+        else:
+            root = REPO_DIR / root
+    root = root.resolve()
+    names = cfg.get("names")
+    if isinstance(names, dict):
+        names = [names[k] for k in sorted(names)]
+    if names and list(names) != CLASS_NAMES:
+        raise SystemExit(f"ERROR: class names in {data} ({names}) differ from {CLASS_NAMES}")
+    cfg.update({"path": str(root), "names": dict(enumerate(CLASS_NAMES)), "nc": len(CLASS_NAMES)})
+    run_root.mkdir(parents=True, exist_ok=True)
+    out = run_root / "data.resolved.yaml"
+    out.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    return out, root
+
+
+def extract_metrics(results, trainer) -> dict:
+    """Pull final validation metrics out of whatever this Ultralytics version returns."""
+    raw = {}
+    if results is not None and getattr(results, "results_dict", None):
+        raw = dict(results.results_dict)
+    elif trainer is not None and getattr(trainer, "metrics", None):
+        raw = dict(trainer.metrics)
+    pretty = {
+        "precision": raw.get("metrics/precision(B)"),
+        "recall": raw.get("metrics/recall(B)"),
+        "mAP50": raw.get("metrics/mAP50(B)"),
+        "mAP50-95": raw.get("metrics/mAP50-95(B)"),
+    }
+    out = {k: round(float(v), 4) for k, v in pretty.items() if v is not None}
+    out["raw"] = {k: float(v) for k, v in raw.items() if isinstance(v, (int, float))}
+    return out
+
+
+def write_sidecar(path: Path, *, args: dict, counts: dict, metrics: dict, best: Path | None, run_dir: Path | None):
+    info = {
+        "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "classes": CLASS_NAMES,
+        "dataset": counts,
+        "args": args,
+        "val_metrics": metrics,
+        "source_checkpoint": str(best) if best else None,
+        "run_dir": str(run_dir) if run_dir else None,
+        "python": platform.python_version(),
+    }
+    try:
+        import ultralytics
+
+        info["ultralytics"] = ultralytics.__version__
+    except Exception:  # pragma: no cover - only absent in dry runs
+        pass
+    path.write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=ML_DIR / "data.yaml")
+    ap.add_argument("--model", default="yolo11n.pt", help="pretrained weights or model yaml (default yolo11n.pt)")
+    ap.add_argument("--epochs", type=int, default=100)
+    ap.add_argument("--imgsz", type=int, default=640)
+    ap.add_argument("--batch", type=int, default=16, help="batch size (-1 = auto)")
+    ap.add_argument("--device", default=None, help="'cpu', '0', '0,1', 'mps'; default: auto")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--patience", type=int, default=30, help="early-stopping patience in epochs")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--project", type=Path, default=ML_DIR / "runs", help="folder for training runs")
+    ap.add_argument("--name", default=None, help="run name (default: timestamp)")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="where to copy best weights")
+    ap.add_argument("--no-copy", action="store_true", help="do not copy weights to --out")
+    ap.add_argument("--dry-run", action="store_true", help="validate config and dataset, do not train")
+    a = ap.parse_args(argv)
+
+    name = a.name or dt.datetime.now().strftime("pallets-%Y%m%d-%H%M%S")
+    project = a.project.resolve()
+    data_yaml, root = resolve_data_yaml(a.data.resolve(), project / "_configs" / name)
+    counts = dataset_counts(root)
+    if not counts.get("train", {}).get("images"):
+        raise SystemExit(f"ERROR: no training images under {root}/train/images. Run prepare_dataset.py first.")
+    print(f"Dataset: {root}")
+    for split, c in counts.items():
+        print(f"  {split:5s} images={c['images']:4d} boxes={c['boxes']:5d}")
+
+    train_args = {"data": str(data_yaml), "epochs": a.epochs, "imgsz": a.imgsz, "batch": a.batch,
+                  "seed": a.seed, "deterministic": True, "patience": a.patience, "workers": a.workers,
+                  "project": str(project), "name": name, "exist_ok": False, "plots": True}
+    if a.device is not None:
+        train_args["device"] = a.device
+    record_args = {"model": a.model, **train_args}
+
+    if a.dry_run:
+        print("Dry run - would call YOLO(%r).train(**%s)" % (a.model, json.dumps(train_args)))
+        return 0
+
+    try:
+        from ultralytics import YOLO
+    except ImportError:
+        raise SystemExit("ERROR: ultralytics is not installed. Run: pip install -r ml/requirements.txt")
+
+    model = YOLO(a.model)
+    results = model.train(**train_args)
+    trainer = getattr(model, "trainer", None)
+    run_dir = Path(trainer.save_dir) if trainer is not None else project / name
+    best = Path(trainer.best) if trainer is not None and getattr(trainer, "best", None) else run_dir / "weights" / "best.pt"
+    metrics = extract_metrics(results, trainer)
+    print(f"Run saved to {run_dir}")
+    print(f"Validation metrics: { {k: v for k, v in metrics.items() if k != 'raw'} }")
+
+    write_sidecar(run_dir / "pallet.json", args=record_args, counts=counts, metrics=metrics, best=best, run_dir=run_dir)
+    if not a.no_copy:
+        if not best.exists():
+            raise SystemExit(f"ERROR: best checkpoint not found at {best}")
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(best, a.out)
+        shutil.copy2(run_dir / "pallet.json", a.out.with_suffix(".json"))
+        print(f"Copied {best} -> {a.out} (+ {a.out.with_suffix('.json').name})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

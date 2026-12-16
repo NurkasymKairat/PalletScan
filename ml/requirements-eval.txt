@@ -1,0 +1,6 @@
+# Light dependencies: dataset prep, metrics, offline tests, eval with --source predictions.
+numpy>=1.24
+pyyaml>=6.0
+pillow>=10.0
+pydantic>=2.5
+pytest>=8.0

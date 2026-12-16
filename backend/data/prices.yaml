@@ -1,0 +1,29 @@
+# PLACEHOLDER VALUES - NOT REAL MARKET PRICES.
+# These numbers are rough guesses so the app runs end to end. The team's pallet
+# pricing expert must replace them with real purchase prices before any demo
+# that relies on the suggested price.
+#
+# Units: KZT (tenge) per pallet, the price we would PAY when buying.
+
+currency: KZT
+
+prices:
+  euro:            # EUR/EPAL 1200x800
+    grade_1: 3500
+    grade_2: 2800
+    needs_repair: 1500
+  standard:        # non-euro / "standard" 1200x1000 and similar
+    grade_1: 2500
+    grade_2: 2000
+    needs_repair: 1000
+
+settings:
+  # difference_pct = (seller_price - suggested_price) / suggested_price * 100
+  verdict:
+    good_deal_max_pct: 0     # seller asks at or below our suggested price
+    fair_max_pct: 15         # up to 15% above suggested is still negotiable
+                             # anything higher -> overpriced
+  # Claimed vs detected quantity: mismatch if the absolute difference is greater
+  # than max(quantity_tolerance_abs, detected * quantity_tolerance_pct / 100).
+  quantity_tolerance_abs: 2
+  quantity_tolerance_pct: 10
