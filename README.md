@@ -16,7 +16,7 @@ Group: Nurkassym Kairat, Tulen Nursayat — CSS4007-ENG-7.
 |---|---|
 | `backend/` | FastAPI app: detector, pricing, LLM agent, tests |
 | `ml/` | Dataset preparation, training, evaluation scripts, tests |
-| `frontend/` | React app (in progress) |
+| `frontend/` | React + Vite + TypeScript + Tailwind web app |
 | `docs/API.md` | HTTP contract between frontend and backend |
 | `DECISIONS.md` | Decision log, including tools used |
 
@@ -35,6 +35,30 @@ Open http://localhost:8000/docs to try `POST /api/analyze`.
 - Without `backend/models/pallet.pt` the backend uses a **mock detector** (`meta.detector == "mock"`); its detections are not real.
 - Without an API key (`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` with `LLM_PROVIDER=anthropic`) listing fields are extracted with a regex fallback.
 - For real detection install the `ml` extra: `.venv/bin/pip install -e '.[ml]'`.
+
+## Run the frontend
+
+```bash
+cd frontend
+npm install
+cp .env.example .env   # optional; defaults to http://localhost:8000
+npm run dev
+```
+
+Open http://localhost:5173, upload a side-view pallet stack photo (drag-and-drop or file picker), optionally paste the OLX listing text, and click **Analyze**.
+
+## Run the zero-shot baseline
+
+The vision-LLM baseline sends test photos to OpenAI with strict JSON schema structured output, caches responses on disk (`ml/baseline/.cache/`) so repeat runs cost nothing, and saves predictions in the format accepted by `ml/eval/eval_detection.py`.
+
+```bash
+export OPENAI_API_KEY=...
+export OPENAI_VISION_MODEL=gpt-4.1-mini   # or OPENAI_MODEL
+python ml/baseline/zero_shot.py --test-dir ml/datasets/pallets/test --limit 10 --out ml/eval/results/llm_baseline.json
+python ml/eval/eval_detection.py --source predictions ml/eval/results/llm_baseline.json --name llm_baseline
+```
+
+Requires `openai` (`pip install openai`) in addition to `ml/requirements-eval.txt`. Never commit API keys.
 
 ## Train the model
 
@@ -61,6 +85,7 @@ Writes `ml/eval/results/report.md` with counting MAE, type and grade accuracy, l
 ```bash
 cd backend && .venv/bin/python -m pytest
 python -m pytest ml/tests
+cd frontend && npm test
 ```
 
 ## Results
