@@ -42,3 +42,22 @@ Log of technical and tooling decisions. Newest at the bottom.
 - `ml/baseline/zero_shot.py` sends test split photos to OpenAI's vision API using strict `json_schema` structured outputs (`OPENAI_API_KEY` from env; model from `OPENAI_VISION_MODEL`, `OPENAI_MODEL`, or default `gpt-4.1-mini`).
 - The model predicts normalized `[0, 1]` boxes plus `type`, `grade`, and `confidence`; the script converts boxes to absolute pixels of the EXIF-oriented image and saves the exact `ml/README.md` predictions JSON format so `ml/eval/eval_detection.py --source predictions <file>` scores it identically to YOLO.
 - Responses are cached on disk (`ml/baseline/.cache/`, git-ignored) by SHA-256 of image bytes + model + prompt/schema version to avoid duplicate API spend across runs and `--limit` increments, and the output JSON records the exact `model_version` returned by the API.
+
+## 8. Real training path verified on synthetic data
+- `prepare_dataset.py` -> `train.py` -> backend detector -> `eval_detection.py --source yolo` was run end to end with real Ultralytics on a generated dataset (CPU, 60 epochs, about 15 minutes). This checks the code path only; synthetic weights are not kept and no number from that run is a project result.
+- Weights whose class names do not match our 6 classes (for example stock COCO weights) are rejected at load time and the backend falls back to the mock detector.
+- Evaluation refuses to score the mock detector unless `--allow-mock` is passed.
+
+## 9. Listing extraction and pricing rules
+- The regex fallback is tested on an invented corpus (70 listings used while writing the rules, 25 held out; 88% all-fields-correct on the first blind run of the held-out set). Real OLX texts are expected to score lower.
+- Ambiguous listings (price ranges, several prices per grade, two cities) return `null` instead of a guess.
+- If the claimed quantity differs from the detected count beyond the tolerance, the whole-lot seller price is not compared with a single photo: verdict is `unknown` and the notes carry a per-pallet comparison.
+- If the LLM call fails, the request still succeeds through the regex path, `meta.llm_provider` reports `none` and a note explains why. For evaluation of LLM extraction set `LLM_COOLDOWN=0` so silent fallbacks do not contaminate the numbers.
+
+## 10. Frontend dev proxy, overlay and baseline details
+- `npm run dev` calls same-origin `/api`, proxied by Vite to the backend; `VITE_API_URL` overrides it.
+- The photo is capped at 70vh and the overlay is positioned from the measured image rectangle. Labels are hidden on tiny boxes and off by default above 40 detections.
+- Baseline: photos are downscaled to 2048 px before upload and boxes mapped back; the cache key covers file hash, model, prompt, schema and resize settings; failed photos are skipped, listed and retried on the next run; token usage is recorded.
+
+## 11. CI
+- GitHub Actions runs backend, ml (light dependencies, no torch) and frontend tests on every push and pull request.

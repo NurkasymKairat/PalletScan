@@ -6,7 +6,8 @@ set never contains a stack the model has already seen during training.
 
 Examples
 --------
-    # Roboflow "YOLOv8/YOLO11" export unzipped into ~/Downloads/pallets-rf
+    # Roboflow "YOLOv11" export: the zip itself or the unzipped folder
+    python ml/prepare_dataset.py --src ~/Downloads/pallets.v1i.yolov11.zip --out ml/datasets/pallets
     python ml/prepare_dataset.py --src ~/Downloads/pallets-rf --out ml/datasets/pallets
 
     # Flat folder (images/ + labels/), group id taken from a CSV
@@ -137,19 +138,30 @@ def find_samples(src: Path) -> list[Sample]:
     return samples
 
 
+def find_export_yaml(src: Path) -> Path | None:
+    """The export's data.yaml: at the top of `src`, or one folder down (zip with a top folder)."""
+    for pattern in ("data.y*ml", "*/data.y*ml"):
+        hits = sorted(p for p in src.glob(pattern) if p.suffix in (".yaml", ".yml"))
+        if len(hits) > 1:
+            raise SystemExit(f"ERROR: several data.yaml files under {src}: {[str(h) for h in hits]}. "
+                             "Point --src at a single export.")
+        if hits:
+            return hits[0]
+    return None
+
+
 def read_names_from_export(src: Path) -> list[str] | None:
     """Class names from a Roboflow export's data.yaml, if present."""
-    for name in ("data.yaml", "data.yml"):
-        p = src / name
-        if p.exists():
-            import yaml
+    p = find_export_yaml(src)
+    if p is None:
+        return None
+    import yaml
 
-            data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-            names = data.get("names")
-            if isinstance(names, dict):
-                names = [names[k] for k in sorted(names)]
-            return list(names) if names else None
-    return None
+    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    names = data.get("names")
+    if isinstance(names, dict):
+        names = [names[k] for k in sorted(names)]
+    return [str(n) for n in names] if names else None
 
 
 def class_remap(export_names: list[str] | None) -> dict[int, int] | None:
@@ -327,7 +339,23 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             group_regex: str | None = DEFAULT_GROUP_REGEX, group_csv: Path | None = None,
             overwrite: bool = False, skip_invalid: bool = False, allow_unlabeled: bool = False,
             link: bool = False, log=print) -> dict:
-    src, out = src.resolve(), out.resolve()
+    src, out = src.expanduser().resolve(), out.expanduser().resolve()
+    if src.is_file() and src.suffix.lower() == ".zip":
+        if link:
+            raise SystemExit("ERROR: --link cannot be used with a zip file (images would point into a temp folder)")
+        import tempfile
+        import zipfile
+
+        with tempfile.TemporaryDirectory(prefix="palletscan-src-") as tmp:
+            log(f"Extracting {src.name} ...")
+            with zipfile.ZipFile(src) as zf:
+                zf.extractall(tmp)
+            summary = prepare(Path(tmp), out, val=val, test=test, seed=seed, group_regex=group_regex,
+                              group_csv=group_csv, overwrite=overwrite, skip_invalid=skip_invalid,
+                              allow_unlabeled=allow_unlabeled, link=False, log=log)
+        summary["src"] = str(src)
+        (out / "splits.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        return summary
     if not src.is_dir():
         raise SystemExit(f"ERROR: source folder not found: {src}")
     if out == src or src in out.parents:
@@ -449,7 +477,8 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", type=Path, required=True, help="Roboflow YOLO export or flat images+labels folder")
+    ap.add_argument("--src", type=Path, required=True,
+                    help="Roboflow YOLO export (unzipped folder or the .zip itself) or flat images+labels folder")
     ap.add_argument("--out", type=Path, default=ML_DIR / "datasets" / "pallets")
     ap.add_argument("--val", type=float, default=0.15, help="fraction of photos for val (default 0.15)")
     ap.add_argument("--test", type=float, default=0.15, help="fraction of photos for test (default 0.15)")

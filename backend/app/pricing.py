@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -12,58 +13,129 @@ import yaml
 from . import config
 from .schemas import ClassSummary, Detection, Listing, PricingResult, Summary
 
-_DEFAULT_SETTINGS: dict[str, Any] = {
-    "verdict": {"good_deal_max_pct": 0.0, "fair_max_pct": 15.0},
-    "quantity_tolerance_abs": 2,
-    "quantity_tolerance_pct": 10.0,
-}
+_DEFAULT_TOLERANCE_ABS = 2.0
+_DEFAULT_TOLERANCE_PCT = 10.0
+# Seller price more than this many times above/below the suggested price is treated
+# as a typo or placeholder ("1 тг", an extra zero) and not given a verdict.
+_DEFAULT_IMPLAUSIBLE_RATIO = 10.0
+# Hard limits for values coming from listings (LLM or regex).
+MAX_CLAIMED_QUANTITY = 1_000_000
+MAX_SELLER_PRICE = 1e11
 
 
-@lru_cache(maxsize=8)
-def _load_cached(path: str, mtime: float) -> dict:
-    with open(path, encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh) or {}
-    return _validate_table(raw)
+class PriceTableError(ValueError):
+    """The price table (prices.yaml) is missing or malformed."""
 
 
-def _validate_table(raw: dict) -> dict:
+def _number(value: Any, where: str, *, minimum: float | None = None) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise PriceTableError(f"price table: {where} must be a number, got {value!r}")
+    if minimum is not None and value < minimum:
+        raise PriceTableError(f"price table: {where} must be >= {minimum}, got {value!r}")
+    return float(value)
+
+
+def _validate_table(raw: Any, source: str = "price table") -> dict:
+    if not isinstance(raw, dict):
+        raise PriceTableError(f"{source}: top level must be a mapping")
+    currency = raw.get("currency", "KZT")
+    if not isinstance(currency, str) or not currency.strip():
+        raise PriceTableError(f"{source}: 'currency' must be a currency code such as KZT")
+    currency = currency.strip().upper()
+
     prices = raw.get("prices")
     if not isinstance(prices, dict):
-        raise ValueError("price table: 'prices' mapping is required")
+        raise PriceTableError(f"{source}: 'prices' mapping is required")
     clean: dict[str, dict[str, int]] = {}
     for ptype in config.PALLET_TYPES:
         grades = prices.get(ptype)
         if not isinstance(grades, dict):
-            raise ValueError(f"price table: missing prices for type '{ptype}'")
+            raise PriceTableError(f"{source}: missing prices for type '{ptype}'")
         clean[ptype] = {}
         for grade in config.PALLET_GRADES:
             if grade not in grades:
-                raise ValueError(f"price table: missing price for {ptype}/{grade}")
-            value = grades[grade]
-            if not isinstance(value, (int, float)) or value < 0:
-                raise ValueError(f"price table: invalid price for {ptype}/{grade}")
+                raise PriceTableError(f"{source}: missing price for {ptype}/{grade}")
+            value = _number(grades[grade], f"prices.{ptype}.{grade}", minimum=0)
+            if value > 1e9:
+                raise PriceTableError(f"{source}: price for {ptype}/{grade} is implausibly large")
             clean[ptype][grade] = int(round(value))
 
-    settings = dict(_DEFAULT_SETTINGS)
-    user_settings = raw.get("settings") or {}
-    for key, value in user_settings.items():
-        if key == "verdict" and isinstance(value, dict):
-            settings["verdict"] = {**_DEFAULT_SETTINGS["verdict"], **value}
-        else:
-            settings[key] = value
-    return {"currency": str(raw.get("currency", "KZT")), "prices": clean, "settings": settings}
+    user = raw.get("settings")
+    if user is None:
+        user = {}
+    if not isinstance(user, dict):
+        raise PriceTableError(f"{source}: 'settings' must be a mapping")
+    verdict = user.get("verdict")
+    if not isinstance(verdict, dict):
+        raise PriceTableError(
+            f"{source}: settings.verdict with good_deal_max_pct and fair_max_pct is required"
+        )
+    good = _number(verdict.get("good_deal_max_pct"), "settings.verdict.good_deal_max_pct")
+    fair = _number(verdict.get("fair_max_pct"), "settings.verdict.fair_max_pct")
+    if fair < good:
+        raise PriceTableError(f"{source}: fair_max_pct must be >= good_deal_max_pct")
+
+    settings: dict[str, Any] = {
+        "verdict": {"good_deal_max_pct": good, "fair_max_pct": fair},
+        "quantity_tolerance_abs": _number(
+            user.get("quantity_tolerance_abs", _DEFAULT_TOLERANCE_ABS),
+            "settings.quantity_tolerance_abs", minimum=0,
+        ),
+        "quantity_tolerance_pct": _number(
+            user.get("quantity_tolerance_pct", _DEFAULT_TOLERANCE_PCT),
+            "settings.quantity_tolerance_pct", minimum=0,
+        ),
+        "implausible_ratio": _number(
+            user.get("implausible_ratio", _DEFAULT_IMPLAUSIBLE_RATIO),
+            "settings.implausible_ratio", minimum=1,
+        ),
+        "exchange_rates": {},
+    }
+    rates = user.get("exchange_rates") or {}
+    if not isinstance(rates, dict):
+        raise PriceTableError(f"{source}: settings.exchange_rates must be a mapping CODE: rate")
+    for code, rate in rates.items():
+        settings["exchange_rates"][str(code).upper()] = _number(
+            rate, f"settings.exchange_rates.{code}", minimum=1e-9
+        )
+    return {"currency": currency, "prices": clean, "settings": settings}
+
+
+@lru_cache(maxsize=8)
+def _load_cached(path: str, mtime: float) -> dict:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+    except yaml.YAMLError as exc:
+        raise PriceTableError(f"{path}: invalid YAML: {exc}") from None
+    return _validate_table(raw, path)
 
 
 def load_price_table(path: str | None = None) -> dict:
-    """Load and validate the price table (YAML). Defaults to PALLET_PRICES_PATH."""
+    """Load and validate the price table (YAML). Defaults to PALLET_PRICES_PATH.
+
+    Raises PriceTableError (a ValueError) with a readable message when the file is
+    missing or malformed.
+    """
     p = Path(path) if path else config.prices_path()
     p = p.resolve()
-    return _load_cached(str(p), p.stat().st_mtime)
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        raise PriceTableError(f"price table not found: {p} (set PALLET_PRICES_PATH)") from None
+    return _load_cached(str(p), mtime)
+
+
+def _unit_price(table: dict, ptype: str, grade: str) -> int:
+    try:
+        return int(table["prices"][ptype][grade])
+    except (KeyError, TypeError):
+        raise PriceTableError(f"price table has no price for {ptype}/{grade}") from None
 
 
 def summarize(detections: list[Detection], price_table: dict | None = None) -> Summary:
     """Count detections per type x grade and attach unit prices."""
-    table = price_table or load_price_table()
+    table = price_table if price_table is not None else load_price_table()
     counts = Counter((d.type, d.grade) for d in detections)
     by_class: list[ClassSummary] = []
     # Stable order: the YOLO class order.
@@ -72,7 +144,7 @@ def summarize(detections: list[Detection], price_table: dict | None = None) -> S
             n = counts.get((ptype, grade), 0)
             if n == 0:
                 continue
-            unit = table["prices"][ptype][grade]
+            unit = _unit_price(table, ptype, grade)
             by_class.append(
                 ClassSummary(type=ptype, grade=grade, count=n, unit_price=unit, subtotal=n * unit)
             )
@@ -81,6 +153,13 @@ def summarize(detections: list[Detection], price_table: dict | None = None) -> S
 
 def _fmt(amount: float) -> str:
     return f"{int(round(amount)):,}".replace(",", " ")
+
+
+def _settings(table: dict) -> dict:
+    s = table.get("settings")
+    if not isinstance(s, dict) or not isinstance(s.get("verdict"), dict):
+        raise PriceTableError("price table has no settings.verdict thresholds")
+    return s
 
 
 def _verdict(diff_pct: float, settings: dict) -> str:
@@ -94,9 +173,12 @@ def _verdict(diff_pct: float, settings: dict) -> str:
 
 def quantity_tolerance(detected: int, settings: dict) -> float:
     return max(
-        float(settings.get("quantity_tolerance_abs", 2)),
-        detected * float(settings.get("quantity_tolerance_pct", 10)) / 100.0,
+        float(settings.get("quantity_tolerance_abs", _DEFAULT_TOLERANCE_ABS)),
+        detected * float(settings.get("quantity_tolerance_pct", _DEFAULT_TOLERANCE_PCT)) / 100.0,
     )
+
+
+VERDICT_LABEL = {"good_deal": "good deal", "fair": "fair", "overpriced": "overpriced"}
 
 
 def price_lot(
@@ -106,27 +188,32 @@ def price_lot(
 ) -> PricingResult:
     """Suggested purchase price = sum(count x unit buy price) over detected pallets.
 
-    Compares with the seller's whole-lot price (if any) to produce a verdict, and
-    flags a claimed-vs-detected quantity mismatch without silently rescaling.
+    Compares the seller's whole-lot price (if any) with it to produce a verdict.
+    When the claimed quantity does not match the photo, the lot price is not
+    compared with the price of the photographed pallets (that comparison would be
+    meaningless); a per-pallet comparison is given in the notes instead and the
+    verdict is "unknown". Nothing is silently rescaled.
     """
-    table = price_table or load_price_table()
-    settings = table["settings"]
-    currency = table["currency"]
+    table = price_table if price_table is not None else load_price_table()
+    settings = _settings(table)
+    currency = str(table.get("currency", "KZT")).upper()
     summary = summarize(detections, table)
     detected = summary.total
     suggested = sum(c.subtotal for c in summary.by_class)
     avg = round(suggested / detected, 2) if detected else None
     notes: list[str] = []
 
-    seller_price = listing.seller_price if listing else None
-    claimed = listing.claimed_quantity if listing else None
-
     if detected == 0:
         notes.append("No pallets were detected in the photo; cannot suggest a price.")
 
-    # Quantity check.
+    # ---- claimed quantity
+    claimed = listing.claimed_quantity if listing else None
+    if claimed is not None and not 0 < claimed <= MAX_CLAIMED_QUANTITY:
+        notes.append(f"Ignored implausible claimed quantity ({claimed}).")
+        claimed = None
+
     quantity_mismatch = False
-    if claimed is not None and claimed >= 0:
+    if claimed is not None:
         diff = claimed - detected
         if abs(diff) > quantity_tolerance(detected, settings):
             quantity_mismatch = True
@@ -135,40 +222,74 @@ def price_lot(
                 "(the photo may not show the whole lot)."
             )
             if diff > 0 and avg is not None:
-                extrapolated = avg * claimed
-                msg = (
+                notes.append(
                     f"Extrapolated price for the claimed {claimed} pallets using the detected "
-                    f"class mix: {_fmt(extrapolated)} {currency} (avg {_fmt(avg)} {currency}/pallet)."
+                    f"class mix: {_fmt(avg * claimed)} {currency} (avg {_fmt(avg)} {currency}/pallet)."
                 )
-                if seller_price is not None and extrapolated > 0:
-                    ext_diff = (seller_price - extrapolated) / extrapolated * 100
-                    msg += f" Seller price vs extrapolated: {ext_diff:+.1f}%."
-                notes.append(msg)
 
-    # Seller price comparison.
+    # ---- seller price: validate and bring to the table currency
+    seller: float | None = None
+    raw_seller = listing.seller_price if listing else None
+    if raw_seller is not None:
+        listing_cur = ((listing.currency if listing else None) or currency).upper()
+        if raw_seller <= 0:
+            notes.append(
+                f"Seller price {raw_seller} looks like a placeholder; it was not compared."
+            )
+        elif raw_seller > MAX_SELLER_PRICE:
+            notes.append("Seller price is implausibly large; it was not compared.")
+        elif listing_cur != currency:
+            rate = settings.get("exchange_rates", {}).get(listing_cur)
+            if rate:
+                seller = raw_seller * rate
+                notes.append(
+                    f"Seller price {_fmt(raw_seller)} {listing_cur} converted at "
+                    f"{rate:g} {currency}/{listing_cur} = {_fmt(seller)} {currency}."
+                )
+            else:
+                notes.append(
+                    f"Seller price is in {listing_cur}, price table is in {currency}; not compared."
+                )
+        else:
+            seller = float(raw_seller)
+    elif listing is not None:
+        notes.append("No seller price found in the listing.")
+
+    # ---- comparison
     difference_pct: float | None = None
     verdict = "unknown"
-    listing_currency = (listing.currency or currency) if listing else currency
-    if seller_price is not None and listing_currency.upper() != currency.upper():
-        notes.append(
-            f"Seller price is in {listing_currency}, price table is in {currency}; not compared."
-        )
-    elif seller_price is not None and suggested > 0:
-        difference_pct = round((seller_price - suggested) / suggested * 100, 1)
-        verdict = _verdict(difference_pct, settings)
-        if quantity_mismatch:
+    if seller is not None and suggested <= 0:
+        if detected:
+            notes.append("Suggested price is 0 (all detected classes are priced at 0); not compared.")
+    elif seller is not None and quantity_mismatch:
+        if claimed and avg:
+            per = seller / claimed
+            pct = (per - avg) / avg * 100
+            would = _verdict(round(pct, 1), settings)
             notes.append(
-                "Verdict compares the seller price with the detected pallets only; "
-                "treat it with caution because of the quantity mismatch."
+                f"Per pallet the seller asks {_fmt(per)} {currency} ({_fmt(seller)} / {claimed}) vs "
+                f"{_fmt(avg)} {currency} for the detected mix: {pct:+.1f}% "
+                f"(would be '{VERDICT_LABEL[would]}' if the photo is representative)."
             )
-    elif seller_price is None and listing is not None:
-        notes.append("No seller price found in the listing.")
+        notes.append(
+            "No verdict: the seller's lot price covers a different number of pallets than the photo."
+        )
+    elif seller is not None:
+        ratio = float(settings.get("implausible_ratio", _DEFAULT_IMPLAUSIBLE_RATIO))
+        difference_pct = round((seller - suggested) / suggested * 100, 1)
+        if seller > suggested * ratio or seller * ratio < suggested:
+            notes.append(
+                f"Seller price differs from the suggested price by more than {ratio:g}x; "
+                "it is probably a typo or a placeholder, so no verdict is given."
+            )
+        else:
+            verdict = _verdict(difference_pct, settings)
 
     return PricingResult(
         suggested_price=int(round(suggested)),
         currency=currency,
         price_per_pallet_avg=avg,
-        seller_price=seller_price,
+        seller_price=int(round(seller)) if seller is not None else None,
         difference_pct=difference_pct,
         verdict=verdict,
         quantity_mismatch=quantity_mismatch,

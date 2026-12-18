@@ -8,3 +8,6 @@ dist/
 *.pt
 runs/
 .DS_Store
+*.egg-info/
+*.local
+coverage/

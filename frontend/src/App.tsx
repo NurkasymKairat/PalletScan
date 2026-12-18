@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { analyzeLot, ApiClientError } from './api/client';
 import { PhotoUpload } from './components/PhotoUpload';
 import { ResultsPanel } from './components/ResultsPanel';
@@ -12,6 +12,16 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzeResponse | null>(null);
   const [analyzedImageUrl, setAnalyzedImageUrl] = useState<string | null>(null);
+  // Synchronous guard: a second submit before React re-renders the disabled button is ignored.
+  const inFlightRef = useRef(false);
+  const resultsRef = useRef<HTMLElement | null>(null);
+
+  // On narrow screens the results are below the form; bring them into view once ready.
+  useEffect(() => {
+    if (result && window.innerWidth < 1024) {
+      resultsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
+  }, [result]);
 
   useEffect(() => {
     return () => {
@@ -50,12 +60,17 @@ export function App() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (inFlightRef.current) return;
     if (!photo) {
       setError('Please upload a pallet stack photo before analyzing.');
       return;
     }
 
+    inFlightRef.current = true;
     setError(null);
+    // A new analysis replaces the previous one; never show stale results next to a new error.
+    setResult(null);
+    setAnalyzedImageUrl(null);
     setIsLoading(true);
     try {
       const data = await analyzeLot(photo, listingText);
@@ -70,6 +85,7 @@ export function App() {
         setError('An unexpected error occurred while analyzing the lot.');
       }
     } finally {
+      inFlightRef.current = false;
       setIsLoading(false);
     }
   };
@@ -175,13 +191,22 @@ export function App() {
           </section>
 
           {/* Results Column */}
-          <section className="lg:col-span-7">
+          <section
+            ref={resultsRef}
+            aria-label="Analysis results"
+            aria-busy={isLoading}
+            className="scroll-mt-4 lg:col-span-7"
+          >
             {isLoading && (
               <div
                 data-testid="loading-state"
+                role="status"
                 className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-10 text-center shadow-sm"
               >
-                <div className="h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-slate-900" />
+                <div
+                  className="h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-slate-900"
+                  aria-hidden="true"
+                />
                 <p className="mt-3 text-sm font-medium text-slate-700">
                   Detecting pallets and estimating lot price...
                 </p>

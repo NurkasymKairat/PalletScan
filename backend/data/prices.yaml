@@ -27,3 +27,10 @@ settings:
   # than max(quantity_tolerance_abs, detected * quantity_tolerance_pct / 100).
   quantity_tolerance_abs: 2
   quantity_tolerance_pct: 10
+  # A seller price more than this many times above or below the suggested price is
+  # treated as a typo / placeholder ("1 тг", an extra zero): no verdict is given.
+  implausible_ratio: 10
+  # Optional: convert listing prices in other currencies (KZT per 1 unit).
+  # Leave empty to report foreign-currency prices without comparing them.
+  # Example (NOT a current rate): exchange_rates: {USD: 500}
+  exchange_rates: {}

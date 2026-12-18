@@ -37,6 +37,12 @@ export function PhotoUpload({
 
   const handleCandidateFile = (candidate: File | undefined) => {
     if (!candidate) return;
+    if (/\.(heic|heif)$/i.test(candidate.name) || /image\/hei[cf]/i.test(candidate.type)) {
+      onFileError(
+        'HEIC/HEIF photos are not supported. Please export the photo as JPEG (on iPhone: Settings > Camera > Formats > Most Compatible).',
+      );
+      return;
+    }
     if (!isImageFile(candidate)) {
       onFileError('Selected file is not an image. Please upload a JPEG or PNG photo.');
       return;
@@ -86,7 +92,7 @@ export function PhotoUpload({
             type="button"
             onClick={onClear}
             disabled={disabled}
-            className="text-xs font-medium text-slate-500 hover:text-rose-600 disabled:opacity-50"
+            className="whitespace-nowrap text-xs font-medium text-slate-600 hover:text-rose-700 disabled:opacity-50"
           >
             Remove photo
           </button>
@@ -98,7 +104,7 @@ export function PhotoUpload({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`relative rounded-xl border-2 border-dashed p-4 transition-colors ${
+        className={`relative rounded-xl border-2 border-dashed p-4 transition-colors focus-within:ring-2 focus-within:ring-blue-500/40 ${
           isDragging
             ? 'border-blue-500 bg-blue-50'
             : 'border-slate-300 bg-slate-50/70 hover:border-slate-400'

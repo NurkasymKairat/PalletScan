@@ -9,88 +9,106 @@ Group: Nurkassym Kairat, Tulen Nursayat — CSS4007-ENG-7.
 1. **Vision model** — an Ultralytics YOLO detector fine-tuned on our own photos (6 classes: type x grade).
 2. **LLM agent with tool use** — extracts claimed quantity, city and seller price from the listing text and calls a pricing tool.
 3. **Pricing tool** — a deterministic Python function over `backend/data/prices.yaml`. The LLM never produces numbers itself.
+4. **Web app** — the photo with detection boxes, a per-class breakdown, the suggested price and a verdict on the seller's price.
 
 ## Repository layout
 
 | Path | What |
 |---|---|
 | `backend/` | FastAPI app: detector, pricing, LLM agent, tests |
-| `ml/` | Dataset preparation, training, evaluation scripts, tests |
+| `ml/` | Dataset preparation, training, evaluation, zero-shot baseline, tests (see `ml/README.md`) |
 | `frontend/` | React + Vite + TypeScript + Tailwind web app |
 | `docs/API.md` | HTTP contract between frontend and backend |
 | `DECISIONS.md` | Decision log, including tools used |
 
-## Run the backend
+## Quick start
+
+Needs Python 3.11+ and Node.js 20+.
+
+**macOS / Linux**
 
 ```bash
-cd backend
-python -m venv .venv
-.venv/bin/pip install -e '.[dev,llm]'
-cp .env.example .env
-.venv/bin/uvicorn app.main:app --reload --port 8000 --env-file .env
+make setup   # backend/.venv, ml/.venv, frontend packages, backend/.env from the example
+make dev     # backend http://localhost:8000 + frontend http://localhost:5173 (Ctrl-C stops both)
+make test    # backend, ml and frontend tests
+make eval    # evaluation report -> ml/eval/results/report.md
 ```
 
-Open http://localhost:8000/docs to try `POST /api/analyze`.
+**Windows (PowerShell)** — the same steps without `make`, in two terminals (use `python` instead of `py` if the launcher is not installed):
 
-- Without `backend/models/pallet.pt` the backend uses a **mock detector** (`meta.detector == "mock"`); its detections are not real.
-- Without an API key (`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` with `LLM_PROVIDER=anthropic`) listing fields are extracted with a regex fallback.
-- For real detection install the `ml` extra: `.venv/bin/pip install -e '.[ml]'`.
+```powershell
+# terminal 1: backend
+cd backend
+py -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev,llm]"
+copy .env.example .env
+.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000 --env-file .env
 
-## Run the frontend
-
-```bash
+# terminal 2: frontend
 cd frontend
-npm install
-cp .env.example .env   # optional; defaults to http://localhost:8000
+npm ci
 npm run dev
 ```
 
-Open http://localhost:5173, upload a side-view pallet stack photo (drag-and-drop or file picker), optionally paste the OLX listing text, and click **Analyze**.
+Tests on Windows: `cd backend; .venv\Scripts\python -m pytest`, then from the repository root
+`py -m venv ml\.venv; ml\.venv\Scripts\python -m pip install -r ml\requirements-eval.txt; ml\.venv\Scripts\python -m pytest ml\tests`,
+then `cd frontend; npm test`. Evaluation: `ml\.venv\Scripts\python ml\eval\run_all.py`.
 
-## Run the zero-shot baseline
+Open http://localhost:5173, upload a side-view pallet stack photo (JPEG/PNG, up to 15 MB), optionally paste the OLX listing text, and click **Analyze**. The API docs are at http://localhost:8000/docs.
 
-The vision-LLM baseline sends test photos to OpenAI with strict JSON schema structured output, caches responses on disk (`ml/baseline/.cache/`) so repeat runs cost nothing, and saves predictions in the format accepted by `ml/eval/eval_detection.py`.
+- Without `backend/models/pallet.pt` the backend uses a **mock detector** (`meta.detector == "mock"`, shown as a banner in the app); its detections are not real.
+- Without an API key (`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` with `LLM_PROVIDER=anthropic`) in `backend/.env`, listing fields are extracted with a regex fallback.
+- Check your key in a few seconds: `cd backend && python -m app.llm_check` (prints the extraction result or a clear error, never the key).
+- Real detection needs the `ml` extra (pulls torch): `pip install -e "backend[ml]"` in the backend venv.
+
+### Frontend and backend URL
+
+In development the app calls same-origin `/api/...` and the Vite dev server proxies it to `http://localhost:8000` (change with `VITE_PROXY_TARGET`), so CORS is not involved. If `VITE_API_URL` is set (see `frontend/.env.example`), and in production builds (default `http://localhost:8000`), the browser calls the backend directly and the backend's `CORS_ORIGINS` must include the frontend's origin.
+
+## Zero-shot baseline
+
+A vision LLM with no training, scored by the same evaluation code as the YOLO model. `ml/baseline/zero_shot.py` downscales each test photo (longest side 2048 px), asks OpenAI for normalized boxes with a strict JSON schema, maps them back to pixels of the EXIF-oriented original, and writes the predictions format of `ml/eval/eval_detection.py`. Answers are cached per photo in `ml/baseline/.cache/` (key: photo hash + model + prompt + schema), so re-running after a crash or with a larger `--limit` only pays for new photos. A failed photo is skipped and listed under `failed`. Token usage is printed; pass `--price-in/--price-out` (USD per 1M tokens) for a cost estimate.
 
 ```bash
-export OPENAI_API_KEY=...
-export OPENAI_VISION_MODEL=gpt-4.1-mini   # or OPENAI_MODEL
-python ml/baseline/zero_shot.py --test-dir ml/datasets/pallets/test --limit 10 --out ml/eval/results/llm_baseline.json
-python ml/eval/eval_detection.py --source predictions ml/eval/results/llm_baseline.json --name llm_baseline
+export OPENAI_API_KEY=...                    # PowerShell: $env:OPENAI_API_KEY="..."
+export OPENAI_VISION_MODEL=gpt-4.1-mini      # or OPENAI_MODEL; recorded in the output
+make baseline LIMIT=10                       # or:
+ml/.venv/bin/python ml/baseline/zero_shot.py --limit 10 --out ml/eval/results/llm_baseline.json
+ml/.venv/bin/python ml/eval/eval_detection.py --source predictions ml/eval/results/llm_baseline.json --name llm_baseline
 ```
 
-Requires `openai` (`pip install openai`) in addition to `ml/requirements-eval.txt`. Never commit API keys.
+Never commit API keys.
 
-## Train the model
+## Train and evaluate
 
-See `ml/README.md` for the dataset layout and labelling rules.
+See `ml/README.md` for the dataset layout, labelling rules and all options.
 
 ```bash
-pip install -r ml/requirements.txt
+pip install -r ml/requirements.txt           # full toolchain incl. torch
 python ml/prepare_dataset.py --src <roboflow-yolo-export> --out ml/datasets/pallets
-python ml/train.py --epochs 100
+python ml/train.py --epochs 100              # copies the best weights to backend/models/pallet.pt
+python ml/eval/run_all.py                    # = make eval
 ```
 
-`train.py` copies the best weights to `backend/models/pallet.pt`. `ml/colab_train.ipynb` does the same on a free Colab GPU.
-
-## Evaluate
-
-```bash
-python ml/eval/run_all.py
-```
-
-Writes `ml/eval/results/report.md` with counting MAE, type and grade accuracy, listing field accuracy and the share of lots priced within ±10% of the expert price. A baseline (zero-shot vision LLM) is scored with the same code via `--det-source predictions <file.json>`.
-
-## Tests
-
-```bash
-cd backend && .venv/bin/python -m pytest
-python -m pytest ml/tests
-cd frontend && npm test
-```
+`ml/colab_train.ipynb` trains on a free Colab GPU. `run_all.py` writes `ml/eval/results/report.md` with counting MAE, type and grade accuracy, listing field accuracy and the share of lots priced within ±10% of the expert price; add `--det-source predictions <file.json>` to score the baseline in the same report.
 
 ## Results
 
-Not reported yet: the model has not been trained and the test set is not labelled. Numbers will be added here after the first training run.
+Not measured yet: the model has not been trained and the test set is not labelled. The table is filled from `ml/eval/results/report.md` after the first training run; mock-detector output is never reported.
+
+| Detector | Test photos | Count MAE | Exact count | Box recall | Type acc. | Grade acc. | Lots within ±10% |
+|---|---|---|---|---|---|---|---|
+| YOLO (fine-tuned) | – | – | – | – | – | – | – |
+| Zero-shot vision LLM | – | – | – | – | – | – | – |
+
+## Known limitations
+
+- No trained weights yet: the app runs on the mock detector until `backend/models/pallet.pt` exists.
+- Prices in `backend/data/prices.yaml` are placeholders until the market table is written.
+- The detector sees only the visible side of the stack; hidden or background pallets are not counted, so the listing's claimed quantity may differ (shown as a warning).
+- Grades are judged from one side view; damage on the other side or on top decks is invisible.
+- The zero-shot baseline's boxes are approximate; read its counting metrics with more confidence than its box/grade metrics.
+- HEIC photos are rejected by the web page; export them as JPEG first (the API itself accepts HEIC with the optional `heic` extra).
 
 ## Data
 

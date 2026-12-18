@@ -39,9 +39,16 @@ def _stage(name: str, fn, sections: list[str], summary: dict):
 
 
 def model_info() -> str:
-    side = BACKEND_DIR / "models" / "pallet.json"
+    weights = BACKEND_DIR / "models" / "pallet.pt"
+    try:  # honour PALLET_MODEL_PATH like the backend does
+        from eval.common import _backend_import
+
+        weights = _backend_import("app.config").model_path()
+    except SystemExit:
+        pass
+    side = weights.with_suffix(".json")
     if not side.exists():
-        return "Model: `backend/models/pallet.pt` (no training sidecar found)"
+        return f"Model: `{weights.name}` (no training sidecar {side.name} found)"
     info = json.loads(side.read_text(encoding="utf-8"))
     vm = {k: v for k, v in (info.get("val_metrics") or {}).items() if k != "raw"}
     args = info.get("args", {})
@@ -59,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--listings", type=Path, default=None)
     ap.add_argument("--lots", type=Path, default=None)
     ap.add_argument("--no-vision", action="store_true", help="pricing eval from ground-truth labels only")
+    ap.add_argument("--allow-mock", action="store_true", help="score the backend even with the MOCK detector")
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     a = ap.parse_args(argv)
     out_dir: Path = a.out_dir
@@ -72,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     for src in sources:
         def det(src=src):
             if src[0] == "yolo":
-                predict, label, cov = eval_detection.yolo_predictor(), "yolo", None
+                predict, label, cov = eval_detection.yolo_predictor(allow_mock=a.allow_mock), "yolo", None
             elif src[0] == "predictions" and len(src) == 2:
                 names = [p.name for p in sorted((a.test_dir / "images").glob("*"))]
                 predict, cov = eval_detection.predictor_from_file(
@@ -108,8 +116,13 @@ def main(argv: list[str] | None = None) -> int:
         from eval.common import (backend_detect, backend_detection_factory, backend_extract_listing,
                                  backend_price_lot)
 
-        m = eval_pricing.run(read_jsonl(data), data.parent,
-                             detect=None if a.no_vision else backend_detect(),
+        detect = None
+        if not a.no_vision:
+            try:
+                detect = backend_detect(a.allow_mock)
+            except SystemExit as e:  # mock detector: still report the ground-truth-labels row
+                print(f"[Pricing] vision row skipped: {e}", file=sys.stderr)
+        m = eval_pricing.run(read_jsonl(data), data.parent, detect=detect,
                              extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
                              detection_factory=backend_detection_factory())
         m["data"] = str(data)

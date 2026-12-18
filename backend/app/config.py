@@ -65,6 +65,8 @@ def max_upload_bytes() -> int:
         mb = float(_env("MAX_UPLOAD_MB", "15"))
     except ValueError:
         mb = 15.0
+    if not mb > 0:
+        mb = 15.0
     return int(mb * 1024 * 1024)
 
 
@@ -78,12 +80,24 @@ def requested_llm_provider() -> str:
     return name if name in LLM_PROVIDERS else "none"
 
 
+def openai_api_key() -> str:
+    return os.environ.get("OPENAI_API_KEY", "").strip()
+
+
+def anthropic_api_key() -> str:
+    return os.environ.get("ANTHROPIC_API_KEY", "").strip()
+
+
 def llm_provider_name() -> str:
-    """Effective provider: falls back to "none" when the required key is missing."""
+    """Configured provider: falls back to "none" when the required key is missing.
+
+    This is what will be TRIED; the provider actually used for a request is
+    reported in the response meta (a failing call degrades to "none").
+    """
     name = requested_llm_provider()
-    if name == "openai" and not os.environ.get("OPENAI_API_KEY"):
+    if name == "openai" and not openai_api_key():
         return "none"
-    if name == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
+    if name == "anthropic" and not anthropic_api_key():
         return "none"
     return name
 
@@ -108,13 +122,32 @@ def anthropic_fallbacks() -> str:
 
 def llm_max_steps() -> int:
     try:
-        return max(1, int(_env("LLM_MAX_STEPS", "6")))
+        return min(max(1, int(_env("LLM_MAX_STEPS", "6"))), 12)
     except ValueError:
         return 6
 
 
 def llm_timeout() -> float:
+    """Per-request timeout for LLM calls, seconds (bounded to 1..300)."""
     try:
-        return float(_env("LLM_TIMEOUT", "60"))
+        value = float(_env("LLM_TIMEOUT", "30"))
+    except ValueError:
+        value = 30.0
+    return min(max(value, 1.0), 300.0)
+
+
+def llm_max_retries() -> int:
+    """SDK-level retries for transient errors (429, 5xx, connection). Bounded to 0..5."""
+    try:
+        value = int(_env("LLM_MAX_RETRIES", "1"))
+    except ValueError:
+        value = 1
+    return min(max(value, 0), 5)
+
+
+def llm_cooldown() -> float:
+    """Seconds to skip the LLM after an outage-type failure (0 disables)."""
+    try:
+        return max(0.0, float(_env("LLM_COOLDOWN", "60")))
     except ValueError:
         return 60.0

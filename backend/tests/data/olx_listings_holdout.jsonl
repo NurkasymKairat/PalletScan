@@ -1,0 +1,25 @@
+{"id": "h01", "text": "Срочно продам поддоны евро, 1200 на 800, состояние хорошее. 75 шт. Всё за 180 000 тг. Алматы, район Барахолки", "expected": {"claimed_quantity": 75, "city": "Almaty", "seller_price": 180000, "currency": "KZT"}, "note": ""}
+{"id": "h02", "text": "Паллеты деревянные б/у – 2700 ₸ штука. Наличие: 140 шт. Астана", "expected": {"claimed_quantity": 140, "city": "Astana", "seller_price": 378000, "currency": "KZT"}, "note": ""}
+{"id": "h03", "text": "продам поддоны 30шт цена 75000тг шымкент", "expected": {"claimed_quantity": 30, "city": "Shymkent", "seller_price": 75000, "currency": "KZT"}, "note": ""}
+{"id": "h04", "text": "Поддондар бар, 200 дана, бір данасы 1500 теңге. Түркістан", "expected": {"claimed_quantity": 200, "city": "Turkestan", "seller_price": 300000, "currency": "KZT"}, "note": ""}
+{"id": "h05", "text": "Pallets EUR 1200*800, 90 pcs, price 250 000 tenge for the lot, Aktobe. Tel +7 700 000 00 00", "expected": {"claimed_quantity": 90, "city": "Aktobe", "seller_price": 250000, "currency": "KZT"}, "note": ""}
+{"id": "h06", "text": "Поддоны б/у в ассортименте, цены от 1000 тг. Караганда, Майкудук", "expected": {"claimed_quantity": null, "city": "Karaganda", "seller_price": null, "currency": null}, "note": "'от 1000' starting price"}
+{"id": "h07", "text": "Продам 2 фуры поддонов, в каждой по 500 шт. Цена 2000 тг/шт. Павлодар", "expected": {"claimed_quantity": null, "city": "Pavlodar", "seller_price": null, "currency": null}, "note": "2 x 500 - not stated as a total (ambiguous)"}
+{"id": "h08", "text": "Поддоны 1200х1000, 50 шт х 2200 тг. Талдыкорган", "expected": {"claimed_quantity": 50, "city": "Taldykorgan", "seller_price": 110000, "currency": "KZT"}, "note": ""}
+{"id": "h09", "text": "поддоны есть 300шт по 1700 звоните 8 700 000 00 00 Каскелен", "expected": {"claimed_quantity": 300, "city": "Kaskelen", "seller_price": 510000, "currency": "KZT"}, "note": ""}
+{"id": "h10", "text": "Отдам 25 поддонов за 40 тысяч. Самовывоз из Талгара", "expected": {"claimed_quantity": 25, "city": "Talgar", "seller_price": 40000, "currency": "KZT"}, "note": "'из' marks pickup place here"}
+{"id": "h11", "text": "Продаю поддоны б/у. 100 шт - 220 тыс. тг. Уральск, Зачаганск", "expected": {"claimed_quantity": 100, "city": "Uralsk", "seller_price": 220000, "currency": "KZT"}, "note": ""}
+{"id": "h12", "text": "Поддоны 2 сорта 60 шт, цена 1 500 тенге за единицу, Атырау", "expected": {"claimed_quantity": 60, "city": "Atyrau", "seller_price": 90000, "currency": "KZT"}, "note": ""}
+{"id": "h13", "text": "Euro pallets, around 150, $3.5 each, Almaty", "expected": {"claimed_quantity": 150, "city": "Almaty", "seller_price": 525, "currency": "USD"}, "note": ""}
+{"id": "h14", "text": "Продам паллеты 💥 Кол-во 400 💥 Цена за всю партию 1 млн тг 💥 Актау", "expected": {"claimed_quantity": 400, "city": "Aktau", "seller_price": 1000000, "currency": "KZT"}, "note": ""}
+{"id": "h15", "text": "Поддоны новые и б/у, новые 4500, б/у 2500. 120 шт. Семей", "expected": {"claimed_quantity": 120, "city": "Semey", "seller_price": null, "currency": null}, "note": "two prices"}
+{"id": "h16", "text": "Есть поддоны 40 шт. Отдам недорого, 1000 тг. Петропавловск", "expected": {"claimed_quantity": 40, "city": "Petropavlovsk", "seller_price": 40000, "currency": "KZT"}, "note": ""}
+{"id": "h17", "text": "Поддоны б/у 1 сорт. Количество - 85 шт. Стоимость 212 500 тг. Кокшетау", "expected": {"claimed_quantity": 85, "city": "Kokshetau", "seller_price": 212500, "currency": "KZT"}, "note": ""}
+{"id": "h18", "text": "Поддоны оптом от 50 штук по 1900 тг, Алматинская область, Талгар", "expected": {"claimed_quantity": null, "city": "Talgar", "seller_price": null, "currency": null}, "note": "min order"}
+{"id": "h19", "text": "Продам поддоны 70 шт. 140к. Тараз", "expected": {"claimed_quantity": 70, "city": "Taraz", "seller_price": 140000, "currency": "KZT"}, "note": ""}
+{"id": "h20", "text": "Поддон сатылады 35 дана, барлығы 87 500 тг, Алматы, Медеу ауданы", "expected": {"claimed_quantity": 35, "city": "Almaty", "seller_price": 87500, "currency": "KZT"}, "note": ""}
+{"id": "h21", "text": "Поддоны деревянные, усиленные, 1200х800х150 мм, 10 шт, 30 000 тг за все. Конаев", "expected": {"claimed_quantity": 10, "city": "Konaev", "seller_price": 30000, "currency": "KZT"}, "note": ""}
+{"id": "h22", "text": "Поддоны 15 шт. Цена договорная. Экибастуз", "expected": {"claimed_quantity": 15, "city": "Ekibastuz", "seller_price": null, "currency": null}, "note": ""}
+{"id": "h23", "text": "Продаю поддоны в Шымкенте 500 шт, 2.2 тыс тг/шт, доставка по Туркестанской области", "expected": {"claimed_quantity": 500, "city": "Shymkent", "seller_price": 1100000, "currency": "KZT"}, "note": ""}
+{"id": "h24", "text": "Паллеты б/у 1200x1000 – 45 шт по 2 300₸, Темиртау", "expected": {"claimed_quantity": 45, "city": "Temirtau", "seller_price": 103500, "currency": "KZT"}, "note": ""}
+{"id": "h25", "text": "Поддоны 80 шт, общая цена 160 000 т., г. Костанай", "expected": {"claimed_quantity": 80, "city": "Kostanay", "seller_price": 160000, "currency": "KZT"}, "note": ""}

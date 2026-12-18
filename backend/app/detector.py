@@ -20,6 +20,7 @@ from .schemas import Box, Detection
 log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
+_predict_lock = threading.Lock()
 _state: dict[str, Any] = {"resolved": False, "model": None, "version": "mock"}
 
 
@@ -43,6 +44,32 @@ def _load_yolo(path):  # pragma: no cover - exercised only with ultralytics inst
     return YOLO(str(path))
 
 
+def _model_names(model: Any) -> dict:
+    names = getattr(model, "names", None)
+    if isinstance(names, (list, tuple)):
+        names = dict(enumerate(names))
+    return names if isinstance(names, dict) else {}
+
+
+def check_model(model: Any) -> None:
+    """Reject weights that cannot be the PalletScan detector (raises ValueError).
+
+    Catches the realistic mistakes: a classification/segmentation checkpoint, or
+    stock COCO weights (``yolo11n.pt``) copied to models/pallet.pt, whose class 0
+    "person" would otherwise be reported as euro_grade_1.
+    """
+    task = getattr(model, "task", "detect")
+    if task != "detect":
+        raise ValueError(f"weights are a {task!r} model, expected a 'detect' model")
+    names = _model_names(model)
+    if names and not any(n in config.CLASS_NAMES for n in names.values()):
+        shown = list(names.values())[:6]
+        raise ValueError(
+            f"weights have classes {shown}{' ...' if len(names) > 6 else ''}, none of which is a "
+            f"PalletScan class {config.CLASS_NAMES}; train them with ml/train.py"
+        )
+
+
 def _resolve() -> None:
     if _state["resolved"]:
         return
@@ -57,14 +84,24 @@ def _resolve() -> None:
         else:
             try:
                 model = _load_yolo(path)
+                check_model(model)
                 version = _file_version(path)
                 log.info("Loaded YOLO weights %s", version)
-            except ImportError:
-                log.warning("ultralytics is not installed; using MOCK detector")
-            except Exception:  # corrupt weights etc.
-                log.exception("Failed to load YOLO weights; using MOCK detector")
-                model = None
-                version = "mock"
+            except ImportError as e:
+                log.error(
+                    "Weights found at %s but ultralytics cannot be imported (%s); using MOCK detector. "
+                    "Install it with: pip install -e '.[ml]'", path, e,
+                )
+                model, version = None, "mock"
+            except Exception as e:  # corrupt / truncated / wrong weights
+                # Logged once at startup; every request then gets the mock detector
+                # (meta.detector == "mock") instead of a 500 per request.
+                log.error(
+                    "Cannot use YOLO weights %s (%s: %s); using MOCK detector. "
+                    "Replace the file with best.pt from ml/train.py and restart.",
+                    path, type(e).__name__, e,
+                )
+                model, version = None, "mock"
         _state.update(resolved=True, model=model, version=version)
 
 
@@ -103,15 +140,11 @@ def _class_index_map(names: Any) -> dict[int, int]:
     """Map model class ids to contract class ids, by name when the model provides names."""
     if isinstance(names, (list, tuple)):
         names = dict(enumerate(names))
-    if not isinstance(names, dict) or not names:
+    if not isinstance(names, dict) or not names:  # no names -> trust the index order
         return {i: i for i in range(len(config.CLASS_NAMES))}
-    mapping: dict[int, int] = {}
-    for idx, name in names.items():
-        if name in config.CLASS_NAMES:
-            mapping[int(idx)] = config.CLASS_NAMES.index(name)
-    if not mapping:  # names unknown -> trust the index order
-        return {i: i for i in range(len(config.CLASS_NAMES))}
-    return mapping
+    # Names present: map by name only. Classes that are not PalletScan classes are
+    # dropped (never guess by index: COCO class 0 "person" is not euro_grade_1).
+    return {int(idx): config.CLASS_NAMES.index(name) for idx, name in names.items() if name in config.CLASS_NAMES}
 
 
 def sort_and_number(detections: list[Detection]) -> list[Detection]:
@@ -206,7 +239,10 @@ def detect(image: Image.Image) -> list[Detection]:
     if model is None:
         return _mock_detect(image)
     conf = config.conf_threshold()
-    results = model.predict(image, conf=conf, verbose=False)
+    # Ultralytics predictors keep per-call state and are not thread-safe; FastAPI runs
+    # requests in a thread pool, so concurrent uploads must not share predict().
+    with _predict_lock:
+        results = model.predict(image, conf=conf, verbose=False)
     if not results:
         return []
     w, h = image.size
