@@ -1,57 +1,88 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { analyzeLot, ApiClientError } from './api/client';
-import { PhotoUpload } from './components/PhotoUpload';
+import { analyzeLot, ApiClientError, repriceLot } from './api/client';
+import { PhotoUpload, type SelectedPhoto } from './components/PhotoUpload';
 import { ResultsPanel } from './components/ResultsPanel';
-import type { AnalyzeResponse } from './types/api';
+
+type AnalysisResult = Awaited<ReturnType<typeof analyzeLot>>;
+
+interface Analysis {
+  result: AnalysisResult;
+  /** Object URLs of the analyzed files, by upload index. */
+  imageUrls: string[];
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiClientError || err instanceof Error) return err.message;
+  return fallback;
+}
+
+let photoKeySeq = 0;
 
 export function App() {
-  const [photo, setPhoto] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [photos, setPhotos] = useState<SelectedPhoto[]>([]);
   const [listingText, setListingText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<AnalyzeResponse | null>(null);
-  const [analyzedImageUrl, setAnalyzedImageUrl] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [repricePendingIndex, setRepricePendingIndex] = useState<number | null>(null);
+  const [repriceError, setRepriceError] = useState<string | null>(null);
   // Synchronous guard: a second submit before React re-renders the disabled button is ignored.
   const inFlightRef = useRef(false);
+  const repriceAbortRef = useRef<AbortController | null>(null);
   const resultsRef = useRef<HTMLElement | null>(null);
+  const photosRef = useRef<SelectedPhoto[]>(photos);
+  photosRef.current = photos;
+  const result = analysis?.result ?? null;
 
   // On narrow screens the results are below the form; bring them into view once ready.
   useEffect(() => {
     if (result && window.innerWidth < 1024) {
       resultsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     }
-  }, [result]);
+    // Keyed on imageUrls: scroll when a new analysis arrives, not on every reprice.
+  }, [analysis?.imageUrls]);
 
+  // Revoke all preview URLs on unmount (removed photos are revoked when removed).
   useEffect(() => {
     return () => {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
-      }
+      photosRef.current.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      repriceAbortRef.current?.abort();
     };
-  }, [previewUrl]);
+  }, []);
 
-  const handleFileSelect = (selected: File) => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
-    const nextUrl = URL.createObjectURL(selected);
-    setPhoto(selected);
-    setPreviewUrl(nextUrl);
-    setError(null);
-    setResult(null);
-    setAnalyzedImageUrl(null);
+  /** Any change of the photo set invalidates the shown analysis. */
+  const resetAnalysis = () => {
+    repriceAbortRef.current?.abort();
+    repriceAbortRef.current = null;
+    setAnalysis(null);
+    setRepricePendingIndex(null);
+    setRepriceError(null);
   };
 
-  const handleClearPhoto = () => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
-    setPhoto(null);
-    setPreviewUrl(null);
+  const handleAddFiles = (files: File[]) => {
+    const added = files.map((file) => ({
+      key: `photo-${++photoKeySeq}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    setPhotos((prev) => [...prev, ...added]);
     setError(null);
-    setResult(null);
-    setAnalyzedImageUrl(null);
+    resetAnalysis();
+  };
+
+  const handleRemovePhoto = (key: string) => {
+    const removed = photos.find((p) => p.key === key);
+    if (removed) URL.revokeObjectURL(removed.previewUrl);
+    setPhotos((prev) => prev.filter((p) => p.key !== key));
+    setError(null);
+    resetAnalysis();
+  };
+
+  const handleClearPhotos = () => {
+    photos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    setPhotos([]);
+    setError(null);
+    resetAnalysis();
   };
 
   const handleFileError = (message: string) => {
@@ -61,7 +92,7 @@ export function App() {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (inFlightRef.current) return;
-    if (!photo) {
+    if (photos.length === 0) {
       setError('Please upload a pallet stack photo before analyzing.');
       return;
     }
@@ -69,24 +100,74 @@ export function App() {
     inFlightRef.current = true;
     setError(null);
     // A new analysis replaces the previous one; never show stale results next to a new error.
-    setResult(null);
-    setAnalyzedImageUrl(null);
+    resetAnalysis();
     setIsLoading(true);
+    const submitted = photos;
     try {
-      const data = await analyzeLot(photo, listingText);
-      setResult(data);
-      setAnalyzedImageUrl(previewUrl);
+      const data = await analyzeLot(
+        submitted.map((p) => p.file),
+        listingText,
+      );
+      setAnalysis({ result: data, imageUrls: submitted.map((p) => p.previewUrl) });
     } catch (err) {
-      if (err instanceof ApiClientError) {
-        setError(err.message);
-      } else if (err instanceof Error) {
-        setError(err.message);
-      } else {
-        setError('An unexpected error occurred while analyzing the lot.');
-      }
+      setError(errorMessage(err, 'An unexpected error occurred while analyzing the lot.'));
     } finally {
       inFlightRef.current = false;
       setIsLoading(false);
+    }
+  };
+
+  const handleToggleInclude = async (index: number, included: boolean) => {
+    if (!analysis || repriceAbortRef.current) return;
+    const setIncluded = (a: Analysis | null, value: boolean): Analysis | null =>
+      a && {
+        ...a,
+        result: {
+          ...a.result,
+          photos: a.result.photos.map((p) => (p.index === index ? { ...p, included: value } : p)),
+        },
+      };
+
+    const next = setIncluded(analysis, included)!;
+    setAnalysis(next);
+    setRepricePendingIndex(index);
+    setRepriceError(null);
+    const controller = new AbortController();
+    repriceAbortRef.current = controller;
+    try {
+      const priced = await repriceLot(
+        {
+          photos: next.result.photos.map((p) => ({
+            index: p.index,
+            included: p.included,
+            detections: p.detections,
+          })),
+          listing: next.result.listing,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setAnalysis((a) =>
+        a && {
+          ...a,
+          result: {
+            ...a.result,
+            summary: priced.summary,
+            pricing: priced.pricing,
+            explanation: priced.explanation,
+          },
+        },
+      );
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      // Revert the toggle: summary/pricing still describe the previous set of photos.
+      setAnalysis((a) => setIncluded(a, !included));
+      setRepriceError(errorMessage(err, 'An unexpected error occurred.'));
+    } finally {
+      if (repriceAbortRef.current === controller) {
+        repriceAbortRef.current = null;
+        setRepricePendingIndex(null);
+      }
     }
   };
 
@@ -118,12 +199,12 @@ export function App() {
               noValidate
             >
               <PhotoUpload
-                file={photo}
-                previewUrl={previewUrl}
+                photos={photos}
                 disabled={isLoading}
-                onFileSelect={handleFileSelect}
+                onAddFiles={handleAddFiles}
                 onFileError={handleFileError}
-                onClear={handleClearPhoto}
+                onRemove={handleRemovePhoto}
+                onClear={handleClearPhotos}
               />
 
               <div className="space-y-2">
@@ -213,8 +294,14 @@ export function App() {
               </div>
             )}
 
-            {!isLoading && result && analyzedImageUrl && (
-              <ResultsPanel result={result} imageUrl={analyzedImageUrl} />
+            {!isLoading && analysis && (
+              <ResultsPanel
+                result={analysis.result}
+                imageUrls={analysis.imageUrls}
+                repricePendingIndex={repricePendingIndex}
+                repriceError={repriceError}
+                onToggleInclude={handleToggleInclude}
+              />
             )}
 
             {!isLoading && !result && (
@@ -223,8 +310,8 @@ export function App() {
                   No analysis yet
                 </p>
                 <p className="mt-1 max-w-sm text-xs text-slate-500">
-                  Upload a side-view photo of a pallet stack, optionally paste the OLX listing text,
-                  and click Analyze to see detections and the suggested purchase price.
+                  Upload side-view photos of a pallet stack (one or several per lot), optionally
+                  paste the OLX listing text, and click Analyze to see detections and the suggested purchase price.
                 </p>
               </div>
             )}

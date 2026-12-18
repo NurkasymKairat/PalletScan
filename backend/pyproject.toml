@@ -18,7 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Real YOLO inference (pulls torch; large).
-ml = ["ultralytics>=8.1"]
+ml = ["ultralytics==8.4.247"]
 # Hosted LLM providers.
 llm = ["openai>=1.40", "anthropic>=0.70"]
 # Accept iPhone HEIC/HEIF photos (one wheel with bundled libheif, ~26 MB, no other deps).

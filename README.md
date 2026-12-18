@@ -54,7 +54,7 @@ Tests on Windows: `cd backend; .venv\Scripts\python -m pytest`, then from the re
 `py -m venv ml\.venv; ml\.venv\Scripts\python -m pip install -r ml\requirements-eval.txt; ml\.venv\Scripts\python -m pytest ml\tests`,
 then `cd frontend; npm test`. Evaluation: `ml\.venv\Scripts\python ml\eval\run_all.py`.
 
-Open http://localhost:5173, upload a side-view pallet stack photo (JPEG/PNG, up to 15 MB), optionally paste the OLX listing text, and click **Analyze**. The API docs are at http://localhost:8000/docs.
+Open http://localhost:5173, upload one or more side-view photos of the lot (JPEG/PNG, up to 10 photos, 15 MB each, 80 MB in total), optionally paste the OLX listing text, and click **Analyze**. With several photos each one gets its own overlay, count and an **Include in lot** switch; switching re-prices the lot without re-uploading. Counts are summed assuming each photo shows different pallets, so exclude photos of the same stack from another angle. Copies of the same photo are excluded automatically and can be re-included. The API docs are at http://localhost:8000/docs.
 
 - Without `backend/models/pallet.pt` the backend uses a **mock detector** (`meta.detector == "mock"`, shown as a banner in the app); its detections are not real.
 - Without an API key (`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` with `LLM_PROVIDER=anthropic`) in `backend/.env`, listing fields are extracted with a regex fallback.
@@ -103,6 +103,8 @@ Not measured yet: the model has not been trained and the test set is not labelle
 
 ## Known limitations
 
+- Counts from several photos are summed. Copies of the same photo are detected, but the same stack photographed from another angle is not; the user must switch such photos off or the pallets are counted twice.
+- Grade is a visible-condition grade: a side view of a stack does not show inner deck boards, middle and back blocks, nails or mould.
 - No trained weights yet: the app runs on the mock detector until `backend/models/pallet.pt` exists.
 - Prices in `backend/data/prices.yaml` are placeholders until the market table is written.
 - The detector sees only the visible side of the stack; hidden or background pallets are not counted, so the listing's claimed quantity may differ (shown as a warning).

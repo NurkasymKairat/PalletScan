@@ -70,6 +70,25 @@ def max_upload_bytes() -> int:
     return int(mb * 1024 * 1024)
 
 
+MAX_PHOTOS = 10  # photos per lot in one /api/analyze request
+MAX_LOT_DETECTIONS = 2000  # detections accepted by /api/reprice
+MAX_REPRICE_BODY_BYTES = 2 * 1024 * 1024
+
+
+def max_total_upload_bytes() -> int:
+    """Limit for all photos of one request together (MAX_TOTAL_UPLOAD_MB, default 80).
+
+    Never more than MAX_PHOTOS x the per-photo limit.
+    """
+    try:
+        mb = float(_env("MAX_TOTAL_UPLOAD_MB", "80"))
+    except ValueError:
+        mb = 80.0
+    if not mb > 0:
+        mb = 80.0
+    return min(int(mb * 1024 * 1024), MAX_PHOTOS * max_upload_bytes())
+
+
 def cors_origins() -> list[str]:
     raw = _env("CORS_ORIGINS", DEFAULT_CORS_ORIGINS)
     return [o.strip() for o in raw.split(",") if o.strip()]

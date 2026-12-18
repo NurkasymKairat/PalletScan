@@ -6,6 +6,8 @@ interface DetectionOverlayProps {
   imageUrl: string;
   imageInfo: ImageInfo;
   detections: Detection[];
+  /** E.g. "Photo 2" in a multi-photo lot; used in the alt text. */
+  photoLabel?: string;
 }
 
 const GRADES_ORDER: PalletGrade[] = ['grade_1', 'grade_2', 'needs_repair'];
@@ -26,6 +28,7 @@ export function DetectionOverlay({
   imageUrl,
   imageInfo,
   detections,
+  photoLabel,
 }: DetectionOverlayProps) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -125,7 +128,7 @@ export function DetectionOverlay({
         <img
           ref={imgRef}
           src={imageUrl}
-          alt={`Analyzed pallet stack with ${detections.length} detected pallet${detections.length === 1 ? '' : 's'}`}
+          alt={`${photoLabel ? `${photoLabel}: analyzed` : 'Analyzed'} pallet stack with ${detections.length} detected pallet${detections.length === 1 ? '' : 's'}`}
           onLoad={measureImage}
           className="block h-auto max-h-[70vh] w-auto max-w-full select-none"
         />

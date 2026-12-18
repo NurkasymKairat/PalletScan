@@ -29,7 +29,7 @@ class FakeYOLO:
         self.result = result
         self.calls = []
 
-    def predict(self, image, conf, verbose):
+    def predict(self, image, conf, verbose, **kwargs):
         self.calls.append((image.size, conf))
         return [self.result]
 
@@ -172,7 +172,7 @@ def test_predict_is_serialised_across_threads():
     active, peak = [0], [0]
 
     class SlowYOLO(FakeYOLO):
-        def predict(self, image, conf, verbose):
+        def predict(self, image, conf, verbose, **kwargs):
             active[0] += 1
             peak[0] = max(peak[0], active[0])
             time.sleep(0.02)

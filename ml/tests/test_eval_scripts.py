@@ -175,8 +175,73 @@ def test_eval_pricing_example_file_parses_and_runs():
     data = eval_pricing.DATA_DIR / "lots.example.jsonl"
     rows = eval_pricing.read_jsonl(data)
     m = eval_pricing.run(rows, data.parent, detect=None, extract_listing=lambda t: None, price_lot=fake_price_lot)
-    assert m["ground_truth_labels"]["n_lots"] == 3
+    assert m["ground_truth_labels"]["n_lots"] == 4
     assert all(r["gt_count"] for r in m["per_lot"])
+    multi = next(r for r in m["per_lot"] if r["id"] == "lot_example04")
+    assert multi["gt_count"] == 9  # 5 + 4 pallets in two label files, summed
+    assert multi["gt_price"] == 7 * 3000 + 2 * 2000
+
+
+def _photo(path, seed):
+    import random
+
+    rnd = random.Random(seed)
+    img = Image.frombytes("L", (200, 150), rnd.randbytes(200 * 150)).convert("RGB")
+    img.save(path, quality=90)
+    return img
+
+
+def test_eval_pricing_multi_photo_lot_sums_and_skips_duplicates(tmp_path):
+    _photo(tmp_path / "a.jpg", 1)
+    _photo(tmp_path / "b.jpg", 2)
+    Image.open(tmp_path / "a.jpg").save(tmp_path / "a_copy.jpg", quality=50)
+    (tmp_path / "a.txt").write_text("0 0.5 0.2 0.8 0.2\n0 0.5 0.5 0.8 0.2\n")
+    (tmp_path / "b.txt").write_text("1 0.5 0.5 0.8 0.2\n")
+    (tmp_path / "a_copy.txt").write_text("0 0.5 0.2 0.8 0.2\n0 0.5 0.5 0.8 0.2\n")
+    seen = []
+
+    def fake_detect(image):
+        seen.append(image.size)
+        return [det(0, 0, 10, 10), det(0, 10, 10, 20)]
+
+    def fake_dedup(images):
+        # stands in for app.dedup: the third photo is a copy of the first
+        assert len(images) == 3
+        return [None, None, 0]
+
+    rows = [{"id": "multi", "photo": "a.jpg", "photos": ["b.jpg", "a_copy.jpg"],
+             "labels": ["a.txt", "b.txt", "a_copy.txt"], "text": "t", "expert_price": 8000}]
+    m = eval_pricing.run(rows, tmp_path, detect=fake_detect, extract_listing=lambda t: None,
+                         price_lot=fake_price_lot, dedup=fake_dedup)
+    r = m["per_lot"][0]
+    assert r["n_photos"] == 3 and r["duplicates"] == [2]
+    assert len(seen) == 2  # the duplicate is not detected
+    assert r["vision_count"] == 4 and r["vision_price"] == 12000
+    assert r["gt_count"] == 3 and r["gt_price"] == 3000 + 3000 + 2000
+    assert r["gt_within"] is True
+    assert "1 dup." in eval_pricing.to_markdown(m)
+
+    # without a duplicate checker everything is summed
+    m = eval_pricing.run(rows, tmp_path, detect=fake_detect, extract_listing=lambda t: None,
+                         price_lot=fake_price_lot)
+    assert m["per_lot"][0]["vision_count"] == 6 and m["per_lot"][0]["gt_count"] == 5
+
+
+def test_eval_pricing_backend_dedup_on_real_copies(tmp_path):
+    # app.dedup needs only Pillow, so this runs in the light ml environment too
+    check = eval_pricing.backend_dedup()
+    a = _photo(tmp_path / "a.jpg", 1)
+    b = _photo(tmp_path / "b.jpg", 2)
+    a2 = Image.open(tmp_path / "a.jpg").convert("RGB").resize((400, 300))
+    assert check([a, b, a2, a.copy()]) == [None, None, 0, 0]
+
+
+def test_eval_pricing_missing_photo_in_multi_photo_lot(tmp_path):
+    _photo(tmp_path / "a.jpg", 1)
+    rows = [{"id": "x", "photos": ["a.jpg", "missing.jpg"], "text": "", "expert_price": 1}]
+    m = eval_pricing.run(rows, tmp_path, detect=lambda im: [], extract_listing=lambda t: None,
+                         price_lot=fake_price_lot, dedup=lambda ims: [None] * len(ims), log=lambda *_: None)
+    assert m["per_lot"][0]["vision_price"] is None and "vision_error" in m["per_lot"][0]
 
 
 def test_eval_pricing_handles_failures():

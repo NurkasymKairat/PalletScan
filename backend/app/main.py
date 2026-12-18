@@ -1,9 +1,10 @@
-"""FastAPI application: /api/health, /api/prices, /api/analyze."""
+"""FastAPI application: /api/health, /api/prices, /api/analyze, /api/reprice."""
 
 from __future__ import annotations
 
 import io
 import logging
+import os
 import threading
 from contextlib import asynccontextmanager
 
@@ -14,8 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import agent, config, detector, pricing
-from .schemas import AnalyzeResponse, HealthResponse, ImageInfo, Meta
+from . import agent, config, dedup, detector, lot, pricing
+from .schemas import (AnalyzeResponse, HealthResponse, ImageInfo, Meta, PhotoResult, RepriceRequest,
+                      RepriceResponse)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("palletscan")
@@ -25,6 +27,9 @@ Image.MAX_IMAGE_PIXELS = 80_000_000
 MAX_LISTING_CHARS = 10_000
 # Multipart framing + listing text on top of the photo limit.
 _BODY_OVERHEAD = 256 * 1024
+# Decoded photos kept in memory between validation and detection (larger lots are
+# decoded a second time instead, one photo at a time).
+_KEEP_DECODED_PIXELS = 40_000_000
 
 # Optional HEIC/HEIF support (iPhone photos): pip install -e '.[heic]'.
 try:  # pragma: no cover - depends on the optional extra
@@ -49,18 +54,28 @@ async def lifespan(_app: FastAPI):
         log.error("Cannot start: %s", exc)
         raise RuntimeError(f"Invalid price table: {exc}") from None
     log.info(
-        "PalletScan ready: llm_provider=%s, heic=%s, max_upload=%d MB",
-        config.llm_provider_name(), HEIC_SUPPORTED, config.max_upload_bytes() // (1024 * 1024),
+        "PalletScan ready: llm_provider=%s, heic=%s, max_upload=%s MB per photo, %s MB per lot",
+        config.llm_provider_name(), HEIC_SUPPORTED, _mb(config.max_upload_bytes()),
+        _mb(config.max_total_upload_bytes()),
     )
     yield
 
 
 class _BodyTooLarge(HTTPException):
-    def __init__(self, limit: int):
-        super().__init__(
-            status_code=413,
-            detail=f"Upload is too large: the photo must be at most {_mb(limit)} MB.",
-        )
+    def __init__(self, detail: str):
+        super().__init__(status_code=413, detail=detail)
+
+
+def _body_limit(path: str) -> tuple[int, str]:
+    """(byte limit, 413 message) for a request path."""
+    if path.rstrip("/") == "/api/reprice":
+        limit = config.MAX_REPRICE_BODY_BYTES
+        return limit, f"Request body is too large (max {_mb(limit)} MB)."
+    total = config.max_total_upload_bytes()
+    return total + _BODY_OVERHEAD, (
+        f"Upload is too large: at most {_mb(total)} MB for all photos together "
+        f"and {_mb(config.max_upload_bytes())} MB per photo."
+    )
 
 
 def _mb(n: int) -> str:
@@ -81,8 +96,7 @@ class BodySizeLimitMiddleware:
         if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
             await self.app(scope, receive, send)
             return
-        photo_limit = config.max_upload_bytes()
-        limit = photo_limit + _BODY_OVERHEAD
+        limit, too_large = _body_limit(scope.get("path", ""))
         for key, value in scope.get("headers", []):
             if key == b"content-length":
                 try:
@@ -91,7 +105,7 @@ class BodySizeLimitMiddleware:
                     await _send_json(send, 400, "Invalid Content-Length header.")
                     return
                 if declared > limit:
-                    await _send_json(send, 413, _BodyTooLarge(photo_limit).detail)
+                    await _send_json(send, 413, too_large)
                     return
         received = 0
         started = False
@@ -102,7 +116,7 @@ class BodySizeLimitMiddleware:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > limit:
-                    raise _BodyTooLarge(photo_limit)
+                    raise _BodyTooLarge(too_large)
             return message
 
         async def tracking_send(message):
@@ -237,7 +251,7 @@ def _check_format(data: bytes, content_type: str) -> None:
     if content_type.startswith("image/"):
         raise HTTPException(status_code=422, detail="Uploaded file is not a readable image.")
     raise HTTPException(
-        status_code=415, detail=f"photo must be an image file ({accepted})."
+        status_code=415, detail=f"not an image file; send a {accepted} photo."
     )
 
 
@@ -268,13 +282,70 @@ def _detect(image: Image.Image):
         return detector.detect(image), detector.detector_info()
 
 
-def _analyze_sync(image: Image.Image, listing_text: str | None) -> AnalyzeResponse:
-    detections, info = _detect(image)
-    analysis = agent.run_analysis(detections, listing_text)
-    summary = pricing.summarize(detections)
+def _clean_filename(name: str | None, index: int) -> str:
+    base = os.path.basename((name or "").replace("\\", "/"))
+    base = "".join(ch for ch in base if ch.isprintable()).strip()[:200]
+    return base or f"photo{index + 1}"
+
+
+def _photo_error(index: int, filename: str, exc: HTTPException) -> HTTPException:
+    """Prefix an error with the photo it is about: 'Photo 2 (b.jpg): ...'."""
+    detail = str(exc.detail)
+    detail = detail[:1].lower() + detail[1:] if detail[:2] != detail[:2].upper() else detail
+    return HTTPException(status_code=exc.status_code, detail=f"Photo {index + 1} ({filename}): {detail}")
+
+
+class _Upload:
+    def __init__(self, index: int, filename: str, data: bytes):
+        self.index = index
+        self.filename = filename
+        self.data = data
+        self.size: tuple[int, int] = (0, 0)
+        self.hash: dedup.PhotoHash | None = None
+        self.image: Image.Image | None = None
+
+
+def _validate_photos(uploads: list[_Upload]) -> None:
+    """Decode every photo once before any detection runs: one bad file -> error, nothing done."""
+    kept = 0
+    for u in uploads:
+        try:
+            image = _decode_image(u.data)
+        except HTTPException as exc:
+            raise _photo_error(u.index, u.filename, exc) from None
+        u.size = image.size
+        u.hash = dedup.dhash(image)
+        pixels = image.width * image.height
+        if kept + pixels <= _KEEP_DECODED_PIXELS or len(uploads) == 1:
+            u.image = image
+            kept += pixels
+
+
+def _analyze_sync(uploads: list[_Upload], listing_text: str | None) -> AnalyzeResponse:
+    duplicates = dedup.find_duplicates([u.hash for u in uploads])
+    photos: list[lot.LotPhoto] = []
+    info: dict = {}
+    for u, dup in zip(uploads, duplicates):
+        image = u.image if u.image is not None else _decode_image(u.data)
+        u.image = None  # release memory as soon as the photo is processed
+        detections, info = _detect(image)
+        photos.append(lot.LotPhoto(index=u.index, detections=detections, included=dup is None,
+                                   duplicate_of=dup, filename=u.filename))
+    lot.renumber(photos)
+    counted = lot.included_detections(photos)
+    n_included = len(lot.included_photos(photos))
+    analysis = agent.run_analysis(counted, listing_text, n_photos=n_included,
+                                  lot_notes=lot.lot_notes(photos))
+    summary = pricing.summarize(counted)
+    results = [
+        PhotoResult(index=p.index, filename=p.filename or f"photo{p.index + 1}",
+                    image=ImageInfo(width=u.size[0], height=u.size[1]), detections=p.detections,
+                    count=len(p.detections), included=p.included, duplicate_of=p.duplicate_of)
+        for p, u in zip(photos, uploads)
+    ]
     return AnalyzeResponse(
-        image=ImageInfo(width=image.width, height=image.height),
-        detections=detections,
+        image=results[0].image,
+        detections=results[0].detections,
         summary=summary,
         listing=analysis.listing,
         pricing=analysis.pricing,
@@ -284,39 +355,86 @@ def _analyze_sync(image: Image.Image, listing_text: str | None) -> AnalyzeRespon
             detector=info["detector"],
             llm_provider=analysis.llm_provider,
         ),
+        photos=results,
     )
 
 
 @app.post("/api/analyze", response_model=AnalyzeResponse)
 async def analyze(
-    photo: UploadFile = File(...),
+    photos: list[UploadFile] | None = File(
+        None, description=f"1..{config.MAX_PHOTOS} photos of the lot (repeat the field)"
+    ),
+    photo: UploadFile | None = File(None, description="Deprecated single-photo field"),
     listing_text: str | None = Form(None),
 ) -> AnalyzeResponse:
-    ctype = (photo.content_type or "").lower()
-    limit = config.max_upload_bytes()
-    data = await photo.read(limit + 1)
-    if len(data) > limit:
+    files = ([photo] if photo is not None else []) + list(photos or [])
+    if not files:
         raise HTTPException(
-            status_code=413, detail=f"Image is larger than {_mb(limit)} MB."
+            status_code=422,
+            detail=f"photos is required: send 1 to {config.MAX_PHOTOS} image files.",
         )
-    if not data:
-        raise HTTPException(status_code=422, detail="Uploaded file is empty.")
-    _check_format(data, ctype)
+    if len(files) > config.MAX_PHOTOS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Too many photos: {len(files)} sent, at most {config.MAX_PHOTOS} per lot.",
+        )
     if listing_text is not None and len(listing_text) > MAX_LISTING_CHARS:
         raise HTTPException(
             status_code=422, detail=f"listing_text is too long (max {MAX_LISTING_CHARS} characters)."
         )
+    limit = config.max_upload_bytes()
+    total_limit = config.max_total_upload_bytes()
+    uploads: list[_Upload] = []
+    total = 0
+    for i, f in enumerate(files):
+        name = _clean_filename(f.filename, i)
+        data = await f.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Photo {i + 1} ({name}) is too large: at most {_mb(limit)} MB per photo.",
+            )
+        total += len(data)
+        if total > total_limit:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Upload is too large: at most {_mb(total_limit)} MB for all photos together.",
+            )
+        if not data:
+            raise HTTPException(status_code=422, detail=f"Photo {i + 1} ({name}): uploaded file is empty.")
+        try:
+            _check_format(data, (f.content_type or "").lower())
+        except HTTPException as exc:
+            raise _photo_error(i, name, exc) from None
+        uploads.append(_Upload(i, name, data))
 
-    # Decoding, detection and the LLM call are blocking: keep them off the event loop.
-    image = await run_in_threadpool(_decode_image, data)
-    response = await run_in_threadpool(_analyze_sync, image, listing_text)
+    # Decoding, hashing, detection and the LLM call are blocking: keep them off the
+    # event loop. Every photo is decoded before the first detection runs.
+    await run_in_threadpool(_validate_photos, uploads)
+    response = await run_in_threadpool(_analyze_sync, uploads, listing_text)
     log.info(
-        "analyze: %dx%d, %d detections, detector=%s, llm=%s, listing=%s",
-        image.width,
-        image.height,
-        len(response.detections),
+        "analyze: %d photo(s) (%d included), %d counted detections, detector=%s, llm=%s, listing=%s",
+        len(response.photos),
+        sum(p.included for p in response.photos),
+        response.summary.total,
         response.meta.detector,
         response.meta.llm_provider,
         "yes" if listing_text else "no",
     )
     return response
+
+
+@app.post("/api/reprice", response_model=RepriceResponse)
+def reprice(request: RepriceRequest) -> RepriceResponse:
+    """Re-price a lot after the user toggled photos. Deterministic; no detection, no LLM."""
+    photos = [
+        lot.LotPhoto(index=p.index, detections=[d.to_detection() for d in p.detections],
+                     included=p.included)
+        for p in sorted(request.photos, key=lambda p: p.index)
+    ]
+    listing = request.listing.to_listing() if request.listing is not None else None
+    summary, result, explanation = agent.reprice(
+        lot.included_detections(photos), listing,
+        n_photos=len(lot.included_photos(photos)), lot_notes=lot.lot_notes(photos),
+    )
+    return RepriceResponse(summary=summary, pricing=result, explanation=explanation)

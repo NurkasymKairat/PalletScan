@@ -1,4 +1,9 @@
-import type { AnalyzeResponse } from '../types/api';
+import type {
+  AnalyzeResponse,
+  PhotoResult,
+  RepriceRequest,
+  RepriceResponse,
+} from '../types/api';
 
 const DEFAULT_API_URL = 'http://localhost:8000';
 
@@ -34,27 +39,15 @@ export class ApiClientError extends Error {
   }
 }
 
-export async function analyzeLot(
-  photo: File,
-  listingText: string,
-  signal?: AbortSignal,
-): Promise<AnalyzeResponse> {
-  const baseUrl = getApiBaseUrl();
-  const formData = new FormData();
-  formData.append('photo', photo);
+/** Upload limits of POST /api/analyze (docs/API.md); checked client-side before uploading. */
+export const MAX_PHOTOS = 10;
+export const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 80 * 1024 * 1024;
 
-  const trimmedText = listingText.trim();
-  if (trimmedText.length > 0) {
-    formData.append('listing_text', trimmedText);
-  }
-
+async function sendRequest(url: string, init: RequestInit, baseUrl: string): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/api/analyze`, {
-      method: 'POST',
-      body: formData,
-      signal,
-    });
+    response = await fetch(url, init);
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
@@ -88,35 +81,124 @@ export async function analyzeLot(
     throw new ApiClientError(detail, 'http', response.status);
   }
 
-  let data: unknown;
   try {
-    data = await response.json();
+    return await response.json();
   } catch {
     throw new ApiClientError('Received an invalid JSON response from backend.', 'invalid_response');
   }
+}
+
+function invalidFormat(): ApiClientError {
+  return new ApiClientError(
+    'Backend response does not match the expected format (see docs/API.md).',
+    'invalid_response',
+  );
+}
+
+/**
+ * Analyze a lot of 1..10 photos. The response always has `photos`: an older backend that only
+ * returns top-level `image`/`detections` is mapped to a single photo.
+ */
+export async function analyzeLot(
+  photos: File[],
+  listingText: string,
+  signal?: AbortSignal,
+): Promise<AnalyzeResponse & { photos: PhotoResult[] }> {
+  const baseUrl = getApiBaseUrl();
+  const formData = new FormData();
+  for (const photo of photos) {
+    formData.append('photos', photo);
+  }
+
+  const trimmedText = listingText.trim();
+  if (trimmedText.length > 0) {
+    formData.append('listing_text', trimmedText);
+  }
+
+  const data = await sendRequest(
+    `${baseUrl}/api/analyze`,
+    { method: 'POST', body: formData, signal },
+    baseUrl,
+  );
   if (!isAnalyzeResponse(data)) {
-    throw new ApiClientError(
-      'Backend response does not match the expected format (see docs/API.md).',
-      'invalid_response',
-    );
+    throw invalidFormat();
+  }
+  return { ...data, photos: normalizePhotos(data, photos[0]?.name ?? 'photo') };
+}
+
+/** Recompute summary/pricing/explanation for the given included photos, without re-uploading. */
+export async function repriceLot(
+  request: RepriceRequest,
+  signal?: AbortSignal,
+): Promise<RepriceResponse> {
+  const baseUrl = getApiBaseUrl();
+  const data = await sendRequest(
+    `${baseUrl}/api/reprice`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+    },
+    baseUrl,
+  );
+  if (!isRepriceResponse(data)) {
+    throw invalidFormat();
   }
   return data;
 }
 
-/** Minimal structural check so a wrong server (or proxy page) cannot crash the results view. */
-function isAnalyzeResponse(data: unknown): data is AnalyzeResponse {
-  if (typeof data !== 'object' || data === null) return false;
-  const d = data as Record<string, unknown>;
-  const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+/** `photos` from the response, or one photo built from the deprecated top-level fields. */
+export function normalizePhotos(data: AnalyzeResponse, fallbackFilename: string): PhotoResult[] {
+  if (Array.isArray(data.photos) && data.photos.length > 0) {
+    return [...data.photos].sort((a, b) => a.index - b.index);
+  }
+  return [
+    {
+      index: 0,
+      filename: fallbackFilename,
+      image: data.image,
+      detections: data.detections,
+      count: data.detections.length,
+      included: true,
+      duplicate_of: null,
+    },
+  ];
+}
+
+const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+const isImageInfo = (v: unknown): boolean =>
+  obj(v) && typeof v.width === 'number' && typeof v.height === 'number';
+
+function isPhotoResult(v: unknown): boolean {
   return (
-    obj(d.image) &&
-    typeof d.image.width === 'number' &&
-    typeof d.image.height === 'number' &&
-    Array.isArray(d.detections) &&
+    obj(v) &&
+    typeof v.index === 'number' &&
+    isImageInfo(v.image) &&
+    Array.isArray(v.detections) &&
+    typeof v.included === 'boolean'
+  );
+}
+
+function hasSummaryAndPricing(d: Record<string, unknown>): boolean {
+  return (
     obj(d.summary) &&
     Array.isArray(d.summary.by_class) &&
     obj(d.pricing) &&
-    Array.isArray(d.pricing.notes) &&
-    obj(d.meta)
+    Array.isArray(d.pricing.notes)
   );
+}
+
+/** Minimal structural check so a wrong server (or proxy page) cannot crash the results view. */
+function isAnalyzeResponse(data: unknown): data is AnalyzeResponse {
+  if (!obj(data)) return false;
+  const hasPhotos =
+    Array.isArray(data.photos) && data.photos.length > 0 && data.photos.every(isPhotoResult);
+  const hasLegacyImage = isImageInfo(data.image) && Array.isArray(data.detections);
+  return (hasPhotos || hasLegacyImage) && hasSummaryAndPricing(data) && obj(data.meta);
+}
+
+function isRepriceResponse(data: unknown): data is RepriceResponse {
+  return obj(data) && hasSummaryAndPricing(data) && typeof data.explanation === 'string';
 }

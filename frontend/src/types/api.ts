@@ -63,14 +63,45 @@ export interface Meta {
   llm_provider: LlmProvider;
 }
 
-export interface AnalyzeResponse {
+/** One uploaded photo of a multi-photo lot (`photos[]` in POST /api/analyze). */
+export interface PhotoResult {
+  /** Position of the photo in the upload order (0-based). */
+  index: number;
+  filename: string;
   image: ImageInfo;
+  /** Detection ids are unique across the whole lot. */
   detections: Detection[];
+  count: number;
+  /** Whether the photo is counted in `summary` and `pricing`. */
+  included: boolean;
+  /** Index of the photo this one looks like a near-duplicate of (then `included` is false). */
+  duplicate_of: number | null;
+}
+
+export interface AnalyzeResponse {
+  /** Deprecated: same as the first photo. Use `photos`. */
+  image: ImageInfo;
+  /** Deprecated: same as the first photo. Use `photos`. */
+  detections: Detection[];
+  /** Missing in responses from an older single-photo backend. */
+  photos?: PhotoResult[];
   summary: Summary;
   listing: Listing | null;
   pricing: PricingResult;
   explanation: string;
   meta: Meta;
+}
+
+/** POST /api/reprice request: recompute summary/pricing for a new set of included photos. */
+export interface RepriceRequest {
+  photos: { index: number; included: boolean; detections: Detection[] }[];
+  listing: Listing | null;
+}
+
+export interface RepriceResponse {
+  summary: Summary;
+  pricing: PricingResult;
+  explanation: string;
 }
 
 export interface HealthResponse {

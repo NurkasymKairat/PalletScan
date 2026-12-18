@@ -242,7 +242,9 @@ def detect(image: Image.Image) -> list[Detection]:
     # Ultralytics predictors keep per-call state and are not thread-safe; FastAPI runs
     # requests in a thread pool, so concurrent uploads must not share predict().
     with _predict_lock:
-        results = model.predict(image, conf=conf, verbose=False)
+        # Class-agnostic NMS: one pallet predicted as two classes (e.g. grade 1 and
+        # grade 2) must stay one box, otherwise it is counted twice.
+        results = model.predict(image, conf=conf, agnostic_nms=True, verbose=False)
     if not results:
         return []
     w, h = image.size

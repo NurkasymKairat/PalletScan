@@ -297,13 +297,30 @@ folder, then the repository root:
 * `labels` - YOLO ground-truth labels of that photo (optional);
 * `expert_price` - the expert's fair purchase price for the whole lot, KZT.
 
-For each lot: `extract_listing(text)` -> `detect(photo)` -> `price_lot(detections, listing)`,
-and separately `price_lot(<detections built from labels>, listing)`. Reported for both:
+A lot photographed in several pictures (sellers often post 3-5 photos of one lot) uses
+lists; label files are matched to photos by position:
+
+```json
+{"id": "lot02", "photos": ["lots/lot02_1.jpg", "lots/lot02_2.jpg"], "labels": ["lots/lot02_1.txt", "lots/lot02_2.txt"], "text": "...", "expert_price": 900000}
+```
+
+Detections are summed over the photos, as in the app (`photo`, if also given, counts as
+the first photo). Photos that are copies of an earlier photo of the lot (same picture,
+re-encoded or resized; checked with the backend's `app/dedup.py`) are skipped in both
+rows by `eval_pricing.py`, again as in the app (`run_all.py` does not pass the checker yet,
+so it sums every listed photo). Photos of the same pallets from another angle are NOT detected
+as duplicates: list only photos that show different pallets, otherwise they are counted
+twice. The per-lot table shows the number of photos and skipped duplicates.
+
+For each lot: `extract_listing(text)` -> `detect(photo)` for every photo ->
+`price_lot(<all detections>, listing)`, and separately
+`price_lot(<detections built from labels>, listing)`. Reported for both:
 share of lots within +-10 % of the expert price, median and mean absolute % error, mean
 signed % error. The gap between the two rows is caused by the detector; the error left
 in the ground-truth row comes from listing extraction and the price table.
 
-`lots.example.jsonl` holds 3 synthetic rows with labels in `eval/data/examples/`.
+`lots.example.jsonl` holds 4 synthetic rows with labels in `eval/data/examples/` (`lot_example04`
+is a two-stack lot with one label file per photo).
 
 ### 4. Everything - `eval/run_all.py`
 

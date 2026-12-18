@@ -1,3 +1,4 @@
 {"id": "lot_example01", "photo": null, "labels": "examples/lot_example01.txt", "text": "Продам европоддоны б/у, 1 сорт, 6 шт. Алматы. 18 000 тг за всё.", "expert_price": 16000}
 {"id": "lot_example02", "photo": null, "labels": "examples/lot_example02.txt", "text": "Поддоны стандартные, 5 шт, есть сломанные. Астана. Цена 9000 тенге за все.", "expert_price": 7500}
 {"id": "lot_example03", "photo": null, "labels": "examples/lot_example03.txt", "text": "Euro pallets, mixed grade, 4 pcs, Shymkent, 10 000 KZT for the lot.", "expert_price": 9500}
+{"id": "lot_example04", "photos": null, "labels": ["examples/lot_example04_1.txt", "examples/lot_example04_2.txt"], "text": "Европоддоны б/у, 9 шт (две стопки), 1 и 2 сорт. Караганда. 30 000 тг за всё.", "expert_price": 29000}

@@ -8,6 +8,14 @@ Input: JSONL, one lot per line:
      "text": "<OLX listing text>",
      "expert_price": 450000}               # expert's fair purchase price for the whole lot, KZT
 
+A lot photographed in several pictures uses lists instead (labels aligned with photos):
+    {"id": "lot02", "photos": ["lot02_1.jpg", "lot02_2.jpg"],
+     "labels": ["lot02_1.txt", "lot02_2.txt"], "text": "...", "expert_price": 900000}
+Detections are summed over the photos, as in the app. With a duplicate checker (the
+backend's app.dedup, used by main()), photos that are copies of an earlier photo are
+skipped in both rows, again as in the app. If both `photo` and `photos` are given,
+`photo` comes first.
+
 Relative paths are resolved against the JSONL file's folder, then the repository root.
 
 Two scores are reported:
@@ -42,6 +50,27 @@ def gt_detections(label_path: Path, photo: Path | None, factory: Callable[[dict]
     return [factory(item_to_detection_dict(it, i)) for i, it in enumerate(read_yolo_labels(label_path, w, h))]
 
 
+def _as_list(value: Any) -> list:
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def lot_files(row: dict, base_dir: Path) -> tuple[list[Path], list[Path]]:
+    """(photo paths, label paths) of a lot; legacy single `photo`/`labels` or lists."""
+    photos = [resolve_path(p, base_dir) for p in _as_list(row.get("photo")) + _as_list(row.get("photos"))]
+    labels = [resolve_path(p, base_dir) for p in _as_list(row.get("labels"))]
+    return [p for p in photos if p is not None], [p for p in labels if p is not None]
+
+
+def backend_dedup() -> Callable[[list[Any]], list[int | None]]:
+    """The app's duplicate checker: images -> index of the earlier photo each one copies."""
+    from eval.common import _backend_import
+
+    d = _backend_import("app.dedup")
+    return lambda images: d.find_duplicates([d.dhash(im) for im in images])
+
+
 def _suggested(result: Any) -> float | None:
     v = to_dict(result).get("suggested_price")
     return None if v is None else float(v)
@@ -49,14 +78,27 @@ def _suggested(result: Any) -> float | None:
 
 def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_listing: Callable,
         price_lot: Callable, detection_factory: Callable[[dict], Any] = lambda d: d, tol: float = TOL,
-        log=print) -> dict:
+        dedup: Callable[[list[Any]], list[int | None]] | None = None, log=print) -> dict:
     per_lot, vision_pairs, gt_pairs = [], [], []
     for row in rows:
         lot_id = row.get("id")
         expert = float(row["expert_price"])
-        photo = resolve_path(row.get("photo"), base_dir)
-        labels = resolve_path(row.get("labels"), base_dir)
-        rec: dict[str, Any] = {"id": lot_id, "expert_price": expert}
+        photos, labels = lot_files(row, base_dir)
+        rec: dict[str, Any] = {"id": lot_id, "expert_price": expert, "n_photos": len(photos)}
+        if photos and labels and len(labels) != len(photos):
+            log(f"WARNING: {lot_id}: {len(photos)} photos but {len(labels)} label files; "
+                "labels are matched by position")
+        duplicates: list[int | None] = [None] * len(photos)
+        images: list[Any] | None = None
+        if photos and (dedup is not None or detect is not None) and all(p.exists() for p in photos):
+            try:
+                images = [load_image(p) for p in photos]
+                if dedup is not None and len(images) > 1:
+                    duplicates = list(dedup(images))
+            except Exception as e:
+                log(f"WARNING: {lot_id}: cannot read photos ({type(e).__name__}: {e})")
+                images = None
+        rec["duplicates"] = [i for i, d in enumerate(duplicates) if d is not None]
         try:
             listing = extract_listing(row.get("text", ""))
             rec["listing"] = to_dict(listing)
@@ -64,9 +106,11 @@ def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_li
             log(f"WARNING: {lot_id}: listing extraction failed ({e}); pricing without listing")
             listing, rec["listing_error"] = None, str(e)
 
-        if photo is not None and detect is not None:
+        if photos and detect is not None:
             try:
-                dets = detect(load_image(photo))
+                if images is None:  # a photo is missing or unreadable: report it as a failure
+                    images = [load_image(p) for p in photos]
+                dets = [d for im, dup in zip(images, duplicates) if dup is None for d in detect(im)]
                 res = price_lot(dets, listing)
                 rec.update(vision_count=len(dets), vision_price=_suggested(res),
                            vision_verdict=to_dict(res).get("verdict"))
@@ -77,9 +121,13 @@ def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_li
             rec["vision_rel_error"] = relative_error(rec["vision_price"], expert)
             rec["vision_within"] = rec["vision_price"] is not None and within_pct(rec["vision_price"], expert, tol)
 
-        if labels is not None:
+        if labels:
             try:
-                dets = gt_detections(labels, photo, detection_factory)
+                dets = []
+                for i, lab in enumerate(labels):
+                    if i < len(duplicates) and duplicates[i] is not None:
+                        continue
+                    dets += gt_detections(lab, photos[i] if i < len(photos) else None, detection_factory)
                 res = price_lot(dets, listing)
                 rec.update(gt_count=len(dets), gt_price=_suggested(res))
             except Exception as e:
@@ -107,11 +155,12 @@ def to_markdown(m: dict, title: str = "Pricing") -> str:
                      fmt(s["mean_signed_pct_error"], digits=1) + ("%" if s["mean_signed_pct_error"] is not None else "")])
     out.append(md_table(["Pipeline", "Lots", f"Within +-{int(round(m['tolerance'] * 100))}% of expert",
                          "Median abs % error", "Mean signed % error"], rows))
-    lot_rows = [[r["id"], fmt(r["expert_price"], digits=0), fmt(r.get("vision_price"), digits=0),
+    lot_rows = [[r["id"], fmt(r.get("n_photos")) + (f" ({len(r['duplicates'])} dup.)" if r.get("duplicates") else ""),
+                 fmt(r["expert_price"], digits=0), fmt(r.get("vision_price"), digits=0),
                  fmt(r.get("gt_price"), digits=0), fmt(r.get("vision_count")), fmt(r.get("gt_count"))]
                 for r in m["per_lot"]]
-    out += ["", md_table(["Lot", "Expert", "Suggested (vision)", "Suggested (GT labels)", "Count (vision)",
-                          "Count (GT)"], lot_rows)]
+    out += ["", md_table(["Lot", "Photos", "Expert", "Suggested (vision)", "Suggested (GT labels)",
+                          "Count (vision)", "Count (GT)"], lot_rows)]
     return "\n".join(out)
 
 
@@ -136,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     metrics = run(read_jsonl(data), data.parent,
                   detect=None if a.no_vision else backend_detect(a.allow_mock),
                   extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
-                  detection_factory=backend_detection_factory(), tol=a.tolerance)
+                  detection_factory=backend_detection_factory(), tol=a.tolerance, dedup=backend_dedup())
     metrics["data"] = str(data)
     md = to_markdown(metrics)
     write_outputs(metrics, md, a.out_dir / "pricing.json", a.out_dir / "pricing.md")

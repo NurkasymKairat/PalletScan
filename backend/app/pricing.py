@@ -181,10 +181,17 @@ def quantity_tolerance(detected: int, settings: dict) -> float:
 VERDICT_LABEL = {"good_deal": "good deal", "fair": "fair", "overpriced": "overpriced"}
 
 
+def where_detected(n_photos: int) -> str:
+    """'in the photo' / 'in the 3 included photos' for notes and explanations."""
+    return "in the photo" if n_photos == 1 else f"in the {n_photos} included photos"
+
+
 def price_lot(
     detections: list[Detection],
     listing: Listing | None = None,
     price_table: dict | None = None,
+    *,
+    n_photos: int = 1,
 ) -> PricingResult:
     """Suggested purchase price = sum(count x unit buy price) over detected pallets.
 
@@ -193,6 +200,9 @@ def price_lot(
     compared with the price of the photographed pallets (that comparison would be
     meaningless); a per-pallet comparison is given in the notes instead and the
     verdict is "unknown". Nothing is silently rescaled.
+
+    `detections` are all detections of the lot (several photos are summed by the
+    caller); `n_photos` is how many included photos they come from (wording only).
     """
     table = price_table if price_table is not None else load_price_table()
     settings = _settings(table)
@@ -202,9 +212,13 @@ def price_lot(
     suggested = sum(c.subtotal for c in summary.by_class)
     avg = round(suggested / detected, 2) if detected else None
     notes: list[str] = []
+    where = where_detected(n_photos)
+    photos_word = "photo" if n_photos == 1 else "photos"
 
-    if detected == 0:
-        notes.append("No pallets were detected in the photo; cannot suggest a price.")
+    if n_photos == 0:
+        notes.append("No photos are included; cannot suggest a price.")
+    elif detected == 0:
+        notes.append(f"No pallets were detected {where}; cannot suggest a price.")
 
     # ---- claimed quantity
     claimed = listing.claimed_quantity if listing else None
@@ -218,8 +232,8 @@ def price_lot(
         if abs(diff) > quantity_tolerance(detected, settings):
             quantity_mismatch = True
             notes.append(
-                f"Listing claims {claimed} pallets but {detected} were detected in the photo "
-                "(the photo may not show the whole lot)."
+                f"Listing claims {claimed} pallets but {detected} were detected {where} "
+                f"(the {photos_word} may not show the whole lot)."
             )
             if diff > 0 and avg is not None:
                 notes.append(
@@ -269,10 +283,12 @@ def price_lot(
             notes.append(
                 f"Per pallet the seller asks {_fmt(per)} {currency} ({_fmt(seller)} / {claimed}) vs "
                 f"{_fmt(avg)} {currency} for the detected mix: {pct:+.1f}% "
-                f"(would be '{VERDICT_LABEL[would]}' if the photo is representative)."
+                f"(would be '{VERDICT_LABEL[would]}' if the {photos_word} "
+                f"{'is' if n_photos == 1 else 'are'} representative)."
             )
         notes.append(
-            "No verdict: the seller's lot price covers a different number of pallets than the photo."
+            "No verdict: the seller's lot price covers a different number of pallets "
+            f"than the {photos_word}."
         )
     elif seller is not None:
         ratio = float(settings.get("implausible_ratio", _DEFAULT_IMPLAUSIBLE_RATIO))

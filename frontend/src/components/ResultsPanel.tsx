@@ -1,4 +1,4 @@
-import type { AnalyzeResponse } from '../types/api';
+import type { AnalyzeResponse, PhotoResult } from '../types/api';
 import {
   formatDiffPct,
   formatGradeLabel,
@@ -8,16 +8,37 @@ import {
   VERDICT_DISPLAY,
 } from '../utils/scaling';
 import { DetectionOverlay } from './DetectionOverlay';
+import { LotPhotos } from './LotPhotos';
 
 interface ResultsPanelProps {
-  result: AnalyzeResponse;
-  imageUrl: string;
+  /** Analysis result with `photos` already normalized (see analyzeLot). */
+  result: AnalyzeResponse & { photos: PhotoResult[] };
+  /** Object URLs of the uploaded files, by upload index. */
+  imageUrls: string[];
+  /** Index of the photo whose include toggle is waiting for /api/reprice, or null. */
+  repricePendingIndex?: number | null;
+  repriceError?: string | null;
+  onToggleInclude?: (index: number, included: boolean) => void;
 }
 
-export function ResultsPanel({ result, imageUrl }: ResultsPanelProps) {
-  const { image, detections, summary, listing, pricing, explanation, meta } = result;
+export function ResultsPanel({
+  result,
+  imageUrls,
+  repricePendingIndex = null,
+  repriceError = null,
+  onToggleInclude = () => {},
+}: ResultsPanelProps) {
+  const { photos, summary, listing, pricing, explanation, meta } = result;
   const verdictInfo = VERDICT_DISPLAY[pricing.verdict];
   const isMock = meta.detector === 'mock';
+  const isMulti = photos.length > 1;
+  const includedCount = photos.filter((p) => p.included).length;
+  const where = isMulti
+    ? `in the ${includedCount} included photo${includedCount === 1 ? '' : 's'}`
+    : 'in the photo';
+  const isRepricing = repricePendingIndex !== null;
+  // Valuation cards are dimmed while /api/reprice is running; values come only from the server.
+  const valuationState = isRepricing ? 'opacity-60 transition-opacity' : 'transition-opacity';
 
   return (
     <div className="space-y-5" data-testid="results-panel">
@@ -46,23 +67,37 @@ export function ResultsPanel({ result, imageUrl }: ResultsPanelProps) {
           <p className="text-sm font-semibold">Quantity mismatch detected</p>
           <p className="mt-1 text-xs leading-relaxed text-orange-900">
             {listing?.claimed_quantity !== null && listing?.claimed_quantity !== undefined
-              ? `Listing claims ${listing.claimed_quantity} pallets, while ${summary.total} ${summary.total === 1 ? 'was' : 'were'} detected in the photo.`
-              : `The claimed pallet quantity differs from the ${summary.total} pallet${summary.total === 1 ? '' : 's'} detected in the photo.`}
+              ? `Listing claims ${listing.claimed_quantity} pallets, while ${summary.total} ${summary.total === 1 ? 'was' : 'were'} detected ${where}.`
+              : `The claimed pallet quantity differs from the ${summary.total} pallet${summary.total === 1 ? '' : 's'} detected ${where}.`}
           </p>
         </div>
       )}
 
-      {/* Annotated Image */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <DetectionOverlay
-          imageUrl={imageUrl}
-          imageInfo={image}
-          detections={detections}
+      {/* Annotated Image(s) */}
+      {isMulti ? (
+        <LotPhotos
+          photos={photos}
+          imageUrls={imageUrls}
+          pendingIndex={repricePendingIndex}
+          repriceError={repriceError}
+          onToggleInclude={onToggleInclude}
         />
-      </section>
+      ) : (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <DetectionOverlay
+            imageUrl={imageUrls[photos[0].index]}
+            imageInfo={photos[0].image}
+            detections={photos[0].detections}
+          />
+        </section>
+      )}
 
       {/* Pricing Summary Card */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <section
+        aria-busy={isRepricing}
+        data-testid="valuation-summary"
+        className={`rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${valuationState}`}
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-800">Valuation Summary</h3>
@@ -71,6 +106,12 @@ export function ResultsPanel({ result, imageUrl }: ResultsPanelProps) {
               <span className="font-semibold text-slate-900" data-testid="total-count">
                 {summary.total}
               </span>
+              {isMulti && (
+                <span data-testid="included-photos-note">
+                  {' '}
+                  from {includedCount} of {photos.length} photos
+                </span>
+              )}
             </p>
           </div>
           <span
@@ -113,7 +154,10 @@ export function ResultsPanel({ result, imageUrl }: ResultsPanelProps) {
       </section>
 
       {/* Class Breakdown Table */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <section
+        aria-busy={isRepricing}
+        className={`rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${valuationState}`}
+      >
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-slate-800">Breakdown by Class</h3>
           <span className="text-xs font-medium text-slate-500">
@@ -209,7 +253,10 @@ export function ResultsPanel({ result, imageUrl }: ResultsPanelProps) {
           )}
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <section
+          aria-busy={isRepricing}
+          className={`rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${valuationState}`}
+        >
           <h3 className="text-sm font-semibold text-slate-800">Explanation &amp; Notes</h3>
           <p className="mt-2 text-sm leading-relaxed text-slate-700" data-testid="explanation-text">
             {explanation}

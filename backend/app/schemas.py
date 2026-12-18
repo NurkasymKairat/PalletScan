@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+from . import config
 
 PalletType = Literal["euro", "standard"]
 PalletGrade = Literal["grade_1", "grade_2", "needs_repair"]
@@ -70,7 +72,20 @@ class Meta(BaseModel):
     llm_provider: str
 
 
+class PhotoResult(BaseModel):
+    """One uploaded photo of a lot. Detection ids are unique across the whole lot."""
+
+    index: int
+    filename: str
+    image: ImageInfo
+    detections: list[Detection]
+    count: int
+    included: bool
+    duplicate_of: int | None = None
+
+
 class AnalyzeResponse(BaseModel):
+    # Deprecated: the first photo's image and detections (single-photo clients).
     image: ImageInfo
     detections: list[Detection]
     summary: Summary
@@ -78,6 +93,90 @@ class AnalyzeResponse(BaseModel):
     pricing: PricingResult
     explanation: str
     meta: Meta
+    photos: list[PhotoResult]
+
+
+# ---------------------------------------------------------------------------
+# POST /api/reprice: input is client-controlled, so it is validated strictly.
+# Unknown keys on photos/detections are ignored (clients may send the objects they
+# received from /api/analyze); unknown top-level or listing keys are rejected.
+# ---------------------------------------------------------------------------
+
+MAX_COORD = 100_000.0
+MAX_REPRICE_PHOTOS = config.MAX_PHOTOS
+MAX_REPRICE_DETECTIONS = config.MAX_LOT_DETECTIONS
+
+
+class RepriceBox(BaseModel):
+    model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
+
+    x1: float = Field(ge=0, le=MAX_COORD)
+    y1: float = Field(ge=0, le=MAX_COORD)
+    x2: float = Field(ge=0, le=MAX_COORD)
+    y2: float = Field(ge=0, le=MAX_COORD)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> RepriceBox:
+        if not (self.x1 < self.x2 and self.y1 < self.y2):
+            raise ValueError("box must have x1 < x2 and y1 < y2")
+        return self
+
+
+class RepriceDetection(BaseModel):
+    model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
+
+    id: StrictInt = Field(ge=0, le=1_000_000)
+    box: RepriceBox
+    type: PalletType
+    grade: PalletGrade
+    confidence: float = Field(ge=0.0, le=1.0)
+
+    def to_detection(self) -> Detection:
+        return Detection(id=self.id, box=Box(**self.box.model_dump()), type=self.type,
+                         grade=self.grade, confidence=self.confidence)
+
+
+class RepricePhoto(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    index: StrictInt = Field(ge=0, lt=MAX_REPRICE_PHOTOS)
+    included: StrictBool
+    detections: list[RepriceDetection] = Field(max_length=MAX_REPRICE_DETECTIONS)
+
+
+class RepriceListing(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claimed_quantity: StrictInt | None = Field(default=None, ge=0, le=1_000_000_000)
+    city: str | None = Field(default=None, max_length=200)
+    seller_price: StrictInt | None = Field(default=None, ge=0, le=1_000_000_000_000)
+    currency: str | None = Field(default=None, min_length=1, max_length=10)
+
+    def to_listing(self) -> Listing:
+        return Listing(**self.model_dump())
+
+
+class RepriceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    photos: list[RepricePhoto] = Field(min_length=1, max_length=MAX_REPRICE_PHOTOS)
+    listing: RepriceListing | None = None
+
+    @model_validator(mode="after")
+    def _lot_limits(self) -> RepriceRequest:
+        indexes = [p.index for p in self.photos]
+        if len(set(indexes)) != len(indexes):
+            raise ValueError("photo indexes must be unique")
+        total = sum(len(p.detections) for p in self.photos)
+        if total > MAX_REPRICE_DETECTIONS:
+            raise ValueError(f"too many detections ({total}, max {MAX_REPRICE_DETECTIONS})")
+        return self
+
+
+class RepriceResponse(BaseModel):
+    summary: Summary
+    pricing: PricingResult
+    explanation: str
 
 
 class HealthResponse(BaseModel):

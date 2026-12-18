@@ -61,3 +61,17 @@ Log of technical and tooling decisions. Newest at the bottom.
 
 ## 11. CI
 - GitHub Actions runs backend, ml (light dependencies, no torch) and frontend tests on every push and pull request.
+
+## 12. Multi-photo lots
+- One request is one lot with 1..10 photos (`photos`; the old `photo` field still works). Totals, quantity mismatch and price are computed over the photos marked `included`, summed.
+- Exact and near-duplicate photos (re-encoded or resized copies) are excluded automatically with a masked difference hash (`backend/app/dedup.py`, 3% threshold measured on synthetic stacks only). Plain dHash was rejected: flat backgrounds made re-encoded copies look more different than different stacks did.
+- The same stack photographed from another angle is not detected automatically. Pallets look alike, so image matching is unreliable; the user decides with a per-photo switch and a note states the assumption.
+- Switching calls `POST /api/reprice`: deterministic, no detection or LLM, strictly validated input, all prices recomputed from `prices.yaml`.
+- Frontend: a thumbnail strip with one large overlay for the selected photo, so 1, 3 and 10 photos stay usable; the single-photo view is unchanged.
+
+## 13. Findings from a literature and documentation check
+- No published work or public dataset covers counting stacks of empty used pallets from the side; public pallet datasets show single or loaded pallets, so we do not pretrain on them.
+- Inference uses class-agnostic NMS, so a pallet predicted as two classes is not counted twice.
+- The Ultralytics version is pinned (8.4.247), because NMS defaults changed between versions.
+- Planned comparison after the first real training run, one change at a time: baseline `imgsz=640`, `imgsz=960`, `single_cls=True`, `yolo11s`. If the one-class run counts clearly better, switch to detector + crop classifier (see entry 1).
+- Grades are reported as visible-condition grades, not EPAL quality classes.

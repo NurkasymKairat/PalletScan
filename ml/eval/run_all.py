@@ -124,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[Pricing] vision row skipped: {e}", file=sys.stderr)
         m = eval_pricing.run(read_jsonl(data), data.parent, detect=detect,
                              extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
-                             detection_factory=backend_detection_factory())
+                             detection_factory=backend_detection_factory(),
+                             dedup=eval_pricing.backend_dedup())
         m["data"] = str(data)
         title = "Pricing" + (" (SYNTHETIC example data)" if "example" in data.name else "")
         md = eval_pricing.to_markdown(m, title)

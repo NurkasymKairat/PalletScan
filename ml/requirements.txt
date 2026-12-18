@@ -1,5 +1,5 @@
 # Full ML toolchain (training + evaluation). Installs torch via ultralytics.
-ultralytics>=8.3.0
+ultralytics==8.4.247
 numpy>=1.24
 pyyaml>=6.0
 pillow>=10.0
