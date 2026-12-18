@@ -11,6 +11,12 @@ Environment variables:
     OPENAI_API_KEY      Required when making live API calls (never stored on disk).
     OPENAI_VISION_MODEL Model name for vision baseline (falls back to OPENAI_MODEL,
                         then "gpt-4.1-mini").
+
+Photos are EXIF-oriented and downscaled (longest side <= --max-side) before upload; the
+model answers in normalized [0, 1] coordinates, which are mapped back to absolute pixels
+of the EXIF-oriented original - the coordinate system of the ground-truth labels and of
+the backend. A failed photo is reported and skipped (it is scored as zero detections and
+listed under "failed" in the output); re-running resumes from the per-photo disk cache.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ import io
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +44,15 @@ DEFAULT_MODEL = "gpt-4.1-mini"
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / ".cache"
 DEFAULT_OUT_PATH = RESULTS_DIR / "zero_shot_predictions.json"
 PROMPT_VERSION = "v1"
+# Upload size: OpenAI scales "high" detail images to fit 2048x2048 anyway, so larger uploads
+# only cost bandwidth and request size.
+DEFAULT_MAX_SIDE = 2048
+JPEG_QUALITY = 90
+USER_TEXT_TEMPLATE = (
+    "Image dimensions: {width}x{height} pixels. "
+    "Detect every visible pallet in the stack and return normalized [0, 1] bounding boxes, "
+    "type, grade, and confidence."
+)
 
 SYSTEM_PROMPT = (
     "You are an expert inspector of used wooden pallets in side-view stack photos. "
@@ -99,24 +115,47 @@ def load_oriented_rgb(image_path: Path) -> Image.Image:
         return ImageOps.exif_transpose(im).convert("RGB")
 
 
+def file_sha256(path: Path) -> str:
+    """SHA-256 of the photo file as stored on disk (independent of the Pillow version)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def downscale_for_upload(image: Image.Image, max_side: int = DEFAULT_MAX_SIDE) -> Image.Image:
+    """Shrink so that the longest side is <= max_side (aspect ratio kept). Never upscales."""
+    if max_side <= 0 or max(image.size) <= max_side:
+        return image
+    scale = max_side / max(image.size)
+    size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
 def encode_image_data_url(image: Image.Image) -> tuple[str, str]:
     """Encode an EXIF-oriented RGB PIL image as a JPEG data URL and return (data_url, sha256)."""
     buf = io.BytesIO()
-    image.save(buf, format="JPEG", quality=92)
+    image.save(buf, format="JPEG", quality=JPEG_QUALITY)
     raw = buf.getvalue()
     sha = hashlib.sha256(raw).hexdigest()
     b64 = base64.b64encode(raw).decode("ascii")
     return f"data:image/jpeg;base64,{b64}", sha
 
 
-def make_cache_key(image_sha256: str, model: str) -> str:
-    """Compute deterministic cache key combining image content, model, prompt, and schema."""
+def make_cache_key(image_sha256: str, model: str, max_side: int = DEFAULT_MAX_SIDE) -> str:
+    """Cache key over everything that changes the answer: photo bytes, model, full prompt
+    text, output schema and upload preprocessing."""
     payload = json.dumps(
         {
             "image_sha256": image_sha256,
             "model": model,
             "prompt_version": PROMPT_VERSION,
+            "system_prompt": SYSTEM_PROMPT,
+            "user_text": USER_TEXT_TEMPLATE,
             "schema": DETECTIONS_JSON_SCHEMA,
+            "max_side": max_side,
+            "jpeg_quality": JPEG_QUALITY,
         },
         sort_keys=True,
     ).encode("utf-8")
@@ -216,20 +255,29 @@ def _create_openai_client() -> Any:
     return OpenAI(api_key=api_key)
 
 
+def _usage_dict(resp: Any) -> dict[str, int]:
+    usage = getattr(resp, "usage", None)
+    out = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        val = getattr(usage, key, None) if usage is not None else None
+        out[key] = int(val) if isinstance(val, (int, float)) else 0
+    return out
+
+
 def call_vision_model(
     client: Any,
     model: str,
     data_url: str,
     width: int,
     height: int,
-) -> tuple[list[dict[str, Any]], str]:
-    """Call OpenAI Chat Completions with vision + strict JSON schema output."""
-    user_text = (
-        f"Image dimensions: {width}x{height} pixels. "
-        "Detect every visible pallet in the stack and return normalized [0, 1] bounding boxes, "
-        "type, grade, and confidence."
-    )
-    resp = client.chat.completions.create(
+) -> tuple[list[dict[str, Any]], str, dict[str, int]]:
+    """Call OpenAI Chat Completions with vision + strict JSON schema output.
+
+    `width`/`height` are the size of the uploaded (possibly downscaled) image.
+    Returns (raw pallets, model version reported by the API, token usage).
+    """
+    user_text = USER_TEXT_TEMPLATE.format(width=width, height=height)
+    request: dict[str, Any] = dict(
         model=model,
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -251,6 +299,14 @@ def call_vision_model(
         },
         temperature=0,
     )
+    try:
+        resp = client.chat.completions.create(**request)
+    except Exception as exc:  # noqa: BLE001 - SDK error classes vary between versions
+        # Reasoning models reject a non-default temperature; retry once without it.
+        if "temperature" not in str(exc).lower():
+            raise
+        request.pop("temperature")
+        resp = client.chat.completions.create(**request)
     msg = resp.choices[0].message
     if getattr(msg, "refusal", None):
         raise RuntimeError(f"Model refused request: {msg.refusal}")
@@ -259,7 +315,7 @@ def call_vision_model(
     if not isinstance(pallets, list):
         raise ValueError("Model JSON response missing 'pallets' list.")
     model_version = str(getattr(resp, "model", None) or model)
-    return pallets, model_version
+    return pallets, model_version, _usage_dict(resp)
 
 
 def resolve_images(test_dir: Path, limit: int | None = None) -> list[Path]:
@@ -277,6 +333,15 @@ def resolve_images(test_dir: Path, limit: int | None = None) -> list[Path]:
     return images
 
 
+def estimate_cost(
+    usage: dict[str, int], price_in: float | None, price_out: float | None
+) -> float | None:
+    """USD cost from token usage and prices per 1M input/output tokens (None if no prices)."""
+    if price_in is None or price_out is None:
+        return None
+    return (usage["prompt_tokens"] * price_in + usage["completion_tokens"] * price_out) / 1_000_000
+
+
 def run_baseline(
     test_dir: Path,
     out_path: Path,
@@ -287,52 +352,83 @@ def run_baseline(
     use_cache: bool = True,
     client: Any = None,
     log: Any = print,
+    max_side: int = DEFAULT_MAX_SIDE,
+    price_in: float | None = None,
+    price_out: float | None = None,
 ) -> dict[str, Any]:
-    """Run zero-shot vision-LLM inference over test photos and save predictions JSON."""
+    """Run zero-shot vision-LLM inference over test photos and save predictions JSON.
+
+    A photo whose request fails is logged, left out of `images` (the eval scores it as zero
+    detections and warns) and listed under `failed`; the run continues. Every successful
+    answer is cached immediately, so re-running after a crash only pays for the rest.
+    """
     resolved_model = resolve_model_name(model)
     images = resolve_images(test_dir, limit=limit)
 
     results_by_image: dict[str, list[dict[str, Any]]] = {}
+    failed: dict[str, str] = {}
     observed_versions: set[str] = set()
     cache_hits = 0
     api_calls = 0
+    usage_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-    for img_path in images:
-        rgb = load_oriented_rgb(img_path)
-        width, height = rgb.size
-        data_url, img_sha = encode_image_data_url(rgb)
-        cache_key = make_cache_key(img_sha, resolved_model)
+    for idx, img_path in enumerate(images, start=1):
+        try:
+            rgb = load_oriented_rgb(img_path)
+            width, height = rgb.size
+            cache_key = make_cache_key(file_sha256(img_path), resolved_model, max_side)
 
-        cached = read_cache(cache_dir, cache_key) if use_cache else None
-        if cached is not None:
-            raw_pallets = cached["pallets"]
-            model_version = str(cached.get("model_version") or resolved_model)
-            cache_hits += 1
-        else:
-            if client is None:
-                client = _create_openai_client()
-            raw_pallets, model_version = call_vision_model(
-                client=client,
-                model=resolved_model,
-                data_url=data_url,
-                width=width,
-                height=height,
-            )
-            api_calls += 1
-            if use_cache:
-                write_cache(
-                    cache_dir,
-                    cache_key,
-                    {
-                        "model": resolved_model,
-                        "model_version": model_version,
-                        "prompt_version": PROMPT_VERSION,
-                        "image_sha256": img_sha,
-                        "pallets": raw_pallets,
-                    },
+            cached = read_cache(cache_dir, cache_key) if use_cache else None
+            if cached is not None:
+                raw_pallets = cached["pallets"]
+                model_version = str(cached.get("model_version") or resolved_model)
+                cache_hits += 1
+            else:
+                if client is None:
+                    client = _create_openai_client()
+                upload = downscale_for_upload(rgb, max_side)
+                data_url, upload_sha = encode_image_data_url(upload)
+                started = time.monotonic()
+                raw_pallets, model_version, usage = call_vision_model(
+                    client=client,
+                    model=resolved_model,
+                    data_url=data_url,
+                    width=upload.width,
+                    height=upload.height,
                 )
+                api_calls += 1
+                for key in usage_total:
+                    usage_total[key] += usage.get(key, 0)
+                if log:
+                    log(
+                        f"[{idx}/{len(images)}] {img_path.name}: {len(raw_pallets)} pallet(s), "
+                        f"{usage.get('prompt_tokens', 0)}+{usage.get('completion_tokens', 0)} tokens, "
+                        f"{time.monotonic() - started:.1f}s"
+                    )
+                if use_cache:
+                    write_cache(
+                        cache_dir,
+                        cache_key,
+                        {
+                            "model": resolved_model,
+                            "model_version": model_version,
+                            "prompt_version": PROMPT_VERSION,
+                            "image_file": img_path.name,
+                            "original_size": [width, height],
+                            "upload_size": [upload.width, upload.height],
+                            "upload_sha256": upload_sha,
+                            "usage": usage,
+                            "pallets": raw_pallets,
+                        },
+                    )
+        except Exception as exc:  # noqa: BLE001 - one bad photo must not kill a paid run
+            failed[img_path.name] = f"{type(exc).__name__}: {exc}"
+            if log:
+                log(f"[{idx}/{len(images)}] {img_path.name}: FAILED ({failed[img_path.name]})")
+            continue
 
         observed_versions.add(model_version)
+        # Normalized boxes -> absolute pixels of the EXIF-oriented ORIGINAL (not the upload).
         results_by_image[img_path.name] = parse_detections(raw_pallets, width, height)
 
     if len(observed_versions) == 1:
@@ -342,10 +438,15 @@ def run_baseline(
     else:
         recorded_version = resolved_model
 
+    cost = estimate_cost(usage_total, price_in, price_out)
     output_payload: dict[str, Any] = {
         "model": resolved_model,
         "model_version": recorded_version,
         "prompt_version": PROMPT_VERSION,
+        "max_side": max_side,
+        "usage_this_run": {**usage_total, "api_calls": api_calls, "cache_hits": cache_hits,
+                           "estimated_cost_usd": cost},
+        "failed": failed,
         "images": results_by_image,
     }
 
@@ -356,10 +457,16 @@ def run_baseline(
     )
 
     if log:
+        cost_txt = f", ~${cost:.4f}" if cost is not None else " (pass --price-in/--price-out for a cost estimate)"
         log(
             f"Processed {len(images)} image(s) with {recorded_version} "
-            f"(api_calls={api_calls}, cache_hits={cache_hits}) -> {out_path}"
+            f"(api_calls={api_calls}, cache_hits={cache_hits}, failed={len(failed)}); "
+            f"tokens this run: {usage_total['prompt_tokens']} in / "
+            f"{usage_total['completion_tokens']} out{cost_txt} -> {out_path}"
         )
+        if failed:
+            log(f"WARNING: {len(failed)} photo(s) failed; re-run the same command to retry them "
+                "(successful photos come from the cache).")
     return output_payload
 
 
@@ -388,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         "--limit",
         type=int,
         default=None,
-        help="Maximum number of test photos to process.",
+        help="Maximum number of test photos to process (first N in file-name order).",
     )
     ap.add_argument(
         "--cache-dir",
@@ -401,17 +508,31 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Bypass disk cache and re-query the API.",
     )
+    ap.add_argument(
+        "--max-side",
+        type=int,
+        default=DEFAULT_MAX_SIDE,
+        help=f"Downscale photos so the longest side is at most this many pixels before upload "
+             f"(default {DEFAULT_MAX_SIDE}; 0 = send original size).",
+    )
+    ap.add_argument("--price-in", type=float, default=None,
+                    help="USD per 1M input tokens, for the printed cost estimate.")
+    ap.add_argument("--price-out", type=float, default=None,
+                    help="USD per 1M output tokens, for the printed cost estimate.")
     args = ap.parse_args(argv)
 
-    run_baseline(
+    payload = run_baseline(
         test_dir=args.test_dir,
         out_path=args.out,
         model=args.model,
         limit=args.limit,
         cache_dir=args.cache_dir,
         use_cache=not args.no_cache,
+        max_side=args.max_side,
+        price_in=args.price_in,
+        price_out=args.price_out,
     )
-    return 0
+    return 1 if payload["failed"] else 0
 
 
 if __name__ == "__main__":

@@ -44,11 +44,17 @@ order, `prepare_dataset.py` detects it from the export's `data.yaml` and remaps 
 ## Setup
 
 ```bash
-# full (training): pulls torch, ~2-3 GB
-python -m venv ml/.venv && ml/.venv/bin/pip install -r ml/requirements.txt
+# full (training + YOLO eval): pulls torch
+python -m venv ml/.venv && ml/.venv/bin/pip install -r ml/requirements.txt -e 'backend[ml]'
 # light (dataset prep, tests, eval from a predictions file)
 python -m venv ml/.venv && ml/.venv/bin/pip install -r ml/requirements-eval.txt
 ```
+
+On Linux, torch from PyPI is the CUDA build: the full venv is about **6 GB** (3 GB of it NVIDIA
+libraries) even on a machine without a GPU. For a CPU-only laptop install the small CPU wheel first:
+`pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`, then the line above.
+Installing the backend (`-e 'backend[ml]'`) into the same venv is what lets `eval_detection.py --source yolo`
+and `run_all.py` call the real detector.
 
 All commands below are run from the repository root.
 
@@ -116,13 +122,24 @@ Borderline rule: _TODO (e.g. "when in doubt between grade_1 and grade_2 choose g
 ### Prepare the splits
 
 ```bash
-python ml/prepare_dataset.py --src ~/Downloads/pallets-roboflow --out ml/datasets/pallets
+python ml/prepare_dataset.py --src ~/Downloads/pallets.v1i.yolov11.zip --out ml/datasets/pallets
+python ml/prepare_dataset.py --src ~/Downloads/pallets-roboflow --out ml/datasets/pallets   # unzipped
 # options: --val 0.15 --test 0.15 --seed 42 --group-csv groups.csv --overwrite
 #          --skip-invalid (drop photos with broken labels) --allow-unlabeled --link
 ```
 
-The script accepts a Roboflow YOLO export (`train/valid/test` folders - they are merged
-and re-split) or a flat folder (`images/` + `labels/`, or images and `.txt` side by side).
+The script accepts the Roboflow export **zip itself**, the unzipped export (`train/valid/test`
+folders - they are merged and re-split; a single top-level folder inside the zip is fine), or a
+flat folder (`images/` + `labels/`, or images and `.txt` side by side).
+
+**Roboflow export settings** (Versions -> Create new version):
+
+* Preprocessing: keep **Auto-Orient**, **delete the default "Resize: Stretch to 640x640"**. Stretched
+  training photos do not look like the real photos the app receives. (Ultralytics resizes by itself.)
+* Augmentations: **none**. `train.py` augments on the fly; Roboflow's augmented copies would be
+  re-split by stack together with the original and end up in val/test too.
+* Export: format **YOLOv11** (YOLOv8 is identical), "Download zip". Roboflow renames files to
+  `stack012_03_jpg.rf.<hash>.jpg`; the stack grouping undoes that, the output keeps those names.
 It validates every label (class id 0-5, 5 values per line, normalized coordinates,
 non-empty boxes; polygons are rejected) and stops on errors, prints a per-split class
 balance table and warns about classes below 10 % of the boxes. The split is deterministic
@@ -146,15 +163,30 @@ The run is saved under `ml/runs/<name>/` (git-ignored). At the end the best chec
 is copied to `backend/models/pallet.pt` and a sidecar `backend/models/pallet.json`
 records date, dataset counts per split/class, all arguments and the final validation
 metrics (precision, recall, mAP50, mAP50-95). Ultralytics is imported lazily, so
-`--dry-run` works without it.
+`--dry-run` works without it. Restart the backend after replacing `pallet.pt`
+(weights are loaded once); `GET /api/health` must then say `"detector": "yolo"`.
+
+Pretrained weights (`--model yolo11n.pt`, `yolo11s.pt`, ...) are downloaded once from the
+Ultralytics GitHub releases into `~/.config/Ultralytics/pretrained/` - not into the current
+folder - and reused. Without internet, download the file by hand and pass its path
+(`--model ~/Downloads/yolo11n.pt`); `--model yolo11n.yaml` trains from scratch (works, but
+much worse on a few hundred photos).
+
+**How long it takes.** Measured on a smoke-test dataset (56 train / 14 val photos, ~10 pallets
+each, yolo11n, imgsz 640, batch 8): about **15 s per epoch on a 4-core CPU** (60 epochs = 14.5 min).
+Time grows linearly with the number of photos, so a few hundred real photos on a laptop CPU
+take hours for 100 epochs - use Colab. Inference on CPU is ~60-100 ms per photo.
+Early stopping (`--patience 30`) ends the run when val mAP stops improving.
 
 ### Google Colab
 
-Open `ml/colab_train.ipynb` in Colab (File -> Upload notebook, or open from GitHub),
-select a GPU runtime and run all cells: it clones the repo, installs
-`ml/requirements.txt`, takes the Roboflow zip (upload or Google Drive), runs
-`prepare_dataset.py` and `train.py --device 0`, and downloads `pallet.pt` +
-`pallet.json`. Put both files into `backend/models/`.
+Open `ml/colab_train.ipynb` in Colab (File -> Open notebook -> GitHub, or upload it),
+select `Runtime -> Change runtime type -> T4 GPU`, fill in **one** dataset option in cell 2 and
+`Runtime -> Run all`. The notebook clones the `main` branch, installs `ml/requirements.txt`,
+gets the Roboflow zip (Roboflow download link, Google Drive path, or browser upload), runs
+`prepare_dataset.py --src <zip>`, `train.py --device 0`, `eval_detection.py --source yolo`, and
+downloads **one** `pallet_model.zip` with `pallet.pt`, `pallet.json` and the test metrics.
+Unzip `pallet.pt` and `pallet.json` into `backend/models/` (never commit them: `*.pt` is git-ignored).
 
 ## Evaluation
 
@@ -162,8 +194,11 @@ All results go to `ml/eval/results/` (git-ignored): one `.json` with every numbe
 `.md` table per evaluation. The scripts import the backend directly from `backend/app`
 (`app.detector.detect`, `app.llm.extract_listing`, `app.pricing.price_lot`), so the
 backend's dependencies (pydantic, pillow, pyyaml; ultralytics for real YOLO inference)
-must be installed in the same environment. Without `backend/models/pallet.pt` the backend
-falls back to its mock detector - such numbers are meaningless.
+must be installed in the same environment. Without usable weights the backend falls back
+to its mock detector; `--source yolo` (and the vision row of the pricing eval) therefore
+**refuses to run when the detector is mock** and says why. `--allow-mock` overrides this for
+debugging only - mock numbers are meaningless. The detector uses the same confidence threshold
+as the app (`PALLET_CONF`, default 0.35) and the same weights path (`PALLET_MODEL_PATH`).
 
 ### 1. Detection, counting and grading - `eval/eval_detection.py`
 
@@ -291,4 +326,22 @@ ml/.venv/bin/python -m pytest ml/tests
 
 Offline, no ultralytics/torch and no backend needed: metric functions (IoU, matching,
 MAE, accuracies, confusion matrix, price tolerance), label validation, grouped split
-without leakage, and the three eval scripts with fake backend functions.
+without leakage, zip input, pretrained-weights handling, and the three eval scripts with
+fake backend functions. When ultralytics is installed, `test_pipeline.py` additionally trains
+1 epoch on a tiny synthetic dataset (from `yolo11n.yaml`, no download, ~10 s on CPU) and runs
+the result through `backend/app/detector.py`; without ultralytics that test is skipped.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `ERROR: ... is not empty (use --overwrite ...)` | `ml/datasets/pallets` already exists; add `--overwrite`. |
+| `export classes [...] do not match the PalletScan classes` | A class is misspelled in Roboflow. Rename it there and export a new version. |
+| `N photo(s) did not match the grouping rule` | Photos not named `<stack>_<n>.jpg`. Rename before uploading to Roboflow or pass `--group-csv`. |
+| Pallets look squashed or stretched in `ml/runs/<name>/train_batch*.jpg` | Roboflow "Resize: Stretch" was left on. Create a version without it and export again. |
+| `could not download pretrained weights` | No access to github.com. Download `yolo11n.pt` manually and pass `--model <path>`. |
+| `eval_detection.py --source yolo`: `the backend detector is MOCK` | `backend/models/pallet.pt` missing, ultralytics not installed in this venv, or the file is broken; the log line before it says which. |
+| Backend `/api/health` says `"detector": "mock"` although `pallet.pt` exists | See the backend log (`Cannot use YOLO weights ...`): truncated download, stock COCO weights (`yolo11n.pt`) instead of the trained `best.pt`, or ultralytics not installed (`pip install -e 'backend[ml]'`). Fix and restart. |
+| Count too low on photos with many thin pallets | Train and predict at a larger size: `--imgsz 960` (inference automatically uses the training size). |
+| Colab: `clone failed` | Repository is private: use `https://<token>@github.com/...` in `REPO_URL`, or make it public. |
+

@@ -46,8 +46,8 @@ export function ResultsPanel({ result, imageUrl }: ResultsPanelProps) {
           <p className="text-sm font-semibold">Quantity mismatch detected</p>
           <p className="mt-1 text-xs leading-relaxed text-orange-900">
             {listing?.claimed_quantity !== null && listing?.claimed_quantity !== undefined
-              ? `Listing claims ${listing.claimed_quantity} pallets, while ${summary.total} were detected in the photo.`
-              : `The claimed pallet quantity differs from the ${summary.total} pallets detected in the photo.`}
+              ? `Listing claims ${listing.claimed_quantity} pallets, while ${summary.total} ${summary.total === 1 ? 'was' : 'were'} detected in the photo.`
+              : `The claimed pallet quantity differs from the ${summary.total} pallet${summary.total === 1 ? '' : 's'} detected in the photo.`}
           </p>
         </div>
       )}

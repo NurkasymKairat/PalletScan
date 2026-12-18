@@ -63,6 +63,37 @@ def resolve_data_yaml(data: Path, run_root: Path) -> tuple[Path, Path]:
     return out, root
 
 
+def resolve_model(model: str) -> str:
+    """Return an absolute path for local weights, or download official weights to a cache.
+
+    Ultralytics downloads a bare official name such as ``yolo11n.pt`` into the
+    *current directory*, which would drop a 5 MB file into the repository root.
+    Official names are fetched into the Ultralytics config dir instead and reused.
+    Model yaml files (training from scratch, e.g. ``yolo11n.yaml``) are passed through.
+    """
+    p = Path(model).expanduser()
+    if p.is_file():
+        return str(p.resolve())
+    if p.suffix != ".pt" or p.name != model:  # yaml config, or a path that does not exist
+        if p.suffix == ".pt":
+            raise SystemExit(f"ERROR: weights file not found: {model}")
+        return model
+    from ultralytics.utils import USER_CONFIG_DIR
+    from ultralytics.utils.downloads import attempt_download_asset
+
+    cache = Path(USER_CONFIG_DIR) / "pretrained"
+    cache.mkdir(parents=True, exist_ok=True)
+    try:
+        return str(Path(attempt_download_asset(cache / p.name)).resolve())
+    except Exception as e:  # network blocked, unknown name, ...
+        raise SystemExit(
+            f"ERROR: could not download pretrained weights {model!r} ({type(e).__name__}: {e}).\n"
+            f"Download it manually from https://github.com/ultralytics/assets/releases and pass "
+            f"--model /path/to/{p.name}, or train from scratch with --model {p.stem}.yaml (much worse "
+            "on a small dataset)."
+        ) from e
+
+
 def extract_metrics(results, trainer) -> dict:
     """Pull final validation metrics out of whatever this Ultralytics version returns."""
     raw = {}
@@ -145,7 +176,9 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:
         raise SystemExit("ERROR: ultralytics is not installed. Run: pip install -r ml/requirements.txt")
 
-    model = YOLO(a.model)
+    model_path = resolve_model(a.model)
+    record_args["model_path"] = model_path
+    model = YOLO(model_path)
     results = model.train(**train_args)
     trainer = getattr(model, "trainer", None)
     run_dir = Path(trainer.save_dir) if trainer is not None else project / name

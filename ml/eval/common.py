@@ -36,8 +36,23 @@ def _backend_import(module: str):
                          "Install backend requirements or use --source predictions.") from e
 
 
-def backend_detect() -> Callable:
-    return _backend_import("app.detector").detect
+def backend_detect(allow_mock: bool = False) -> Callable:
+    """app.detector.detect, refusing the MOCK detector unless allow_mock is set.
+
+    Without usable weights the backend silently answers with mock boxes; scoring
+    those would produce numbers that look real but mean nothing.
+    """
+    det = _backend_import("app.detector")
+    info = det.detector_info()
+    if info.get("detector") != "yolo" and not allow_mock:
+        path = _backend_import("app.config").model_path()
+        raise SystemExit(
+            f"ERROR: the backend detector is MOCK - no usable weights at {path} "
+            "(missing, ultralytics not installed, or the file failed to load; see the log above). "
+            "Train with ml/train.py or set PALLET_MODEL_PATH. Pass --allow-mock to score the mock anyway."
+        )
+    print(f"Detector: {info.get('detector')} ({info.get('model_version')})", file=sys.stderr)
+    return det.detect
 
 
 def backend_extract_listing() -> Callable:

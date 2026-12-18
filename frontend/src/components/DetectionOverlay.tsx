@@ -10,23 +10,57 @@ interface DetectionOverlayProps {
 
 const GRADES_ORDER: PalletGrade[] = ['grade_1', 'grade_2', 'needs_repair'];
 
+// Labels are hidden on boxes smaller than this (on screen) so dense stacks stay readable;
+// the type/grade/confidence is still available as a tooltip and in the breakdown table.
+const MIN_LABEL_WIDTH_PX = 64;
+// With many detections labels are off by default (the toggle turns them back on).
+const MAX_DETECTIONS_WITH_LABELS = 40;
+const MIN_LABEL_HEIGHT_PX = 14;
+
+interface RenderedPlacement extends RenderedSize {
+  left: number;
+  top: number;
+}
+
 export function DetectionOverlay({
   imageUrl,
   imageInfo,
   detections,
 }: DetectionOverlayProps) {
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const [renderedSize, setRenderedSize] = useState<RenderedSize>({ width: 0, height: 0 });
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [renderedSize, setRenderedSize] = useState<RenderedPlacement>({
+    width: 0,
+    height: 0,
+    left: 0,
+    top: 0,
+  });
   const [activeId, setActiveId] = useState<number | null>(null);
+  const [showLabels, setShowLabels] = useState(
+    detections.length <= MAX_DETECTIONS_WITH_LABELS,
+  );
 
   const measureImage = useCallback(() => {
     const el = imgRef.current;
     if (!el) return;
+    // Fractional rect size keeps boxes sub-pixel exact; client* is the fallback (e.g. jsdom).
     const rect = el.getBoundingClientRect();
-    const width = el.clientWidth || rect.width;
-    const height = el.clientHeight || rect.height;
+    const width = rect.width || el.clientWidth;
+    const height = rect.height || el.clientHeight;
+    // The image is centred inside the frame (letterboxed when height-limited), so the
+    // overlay is positioned on the image itself, not on the frame.
+    const frame = frameRef.current;
+    let left = 0;
+    let top = 0;
+    if (frame) {
+      const frameRect = frame.getBoundingClientRect();
+      left = rect.left - frameRect.left - frame.clientLeft;
+      top = rect.top - frameRect.top - frame.clientTop;
+    }
     setRenderedSize((prev) =>
-      prev.width === width && prev.height === height ? prev : { width, height },
+      prev.width === width && prev.height === height && prev.left === left && prev.top === top
+        ? prev
+        : { width, height, left, top },
     );
   }, []);
 
@@ -42,6 +76,7 @@ export function DetectionOverlay({
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => measureImage());
       observer.observe(el);
+      if (frameRef.current) observer.observe(frameRef.current);
     }
 
     window.addEventListener('resize', measureImage);
@@ -60,11 +95,22 @@ export function DetectionOverlay({
           Detected Pallets ({detections.length})
         </h3>
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          {detections.length > 0 && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={showLabels}
+                onChange={(e) => setShowLabels(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-400"
+              />
+              Labels
+            </label>
+          )}
           {GRADES_ORDER.map((grade) => {
             const style = GRADE_STYLES[grade];
             return (
               <span key={grade} className="inline-flex items-center gap-1.5">
-                <span className={`h-2.5 w-2.5 rounded-sm ${style.dotColor}`} />
+                <span className={`h-2.5 w-2.5 rounded-sm ${style.dotColor}`} aria-hidden="true" />
                 {style.label}
               </span>
             );
@@ -72,24 +118,41 @@ export function DetectionOverlay({
         </div>
       </div>
 
-      <div className="relative w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-900">
+      <div
+        ref={frameRef}
+        className="relative flex w-full justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-900"
+      >
         <img
           ref={imgRef}
           src={imageUrl}
-          alt="Analyzed pallet stack with detections"
+          alt={`Analyzed pallet stack with ${detections.length} detected pallet${detections.length === 1 ? '' : 's'}`}
           onLoad={measureImage}
-          className="block h-auto w-full select-none"
+          className="block h-auto max-h-[70vh] w-auto max-w-full select-none"
         />
 
-        <div className="pointer-events-none absolute inset-0">
+        <div
+          className="pointer-events-none absolute"
+          style={
+            usePixelScaling
+              ? {
+                  left: `${renderedSize.left}px`,
+                  top: `${renderedSize.top}px`,
+                  width: `${renderedSize.width}px`,
+                  height: `${renderedSize.height}px`,
+                }
+              : { inset: 0 }
+          }
+        >
           {detections.map((det) => {
             const gradeStyle = GRADE_STYLES[det.grade];
             const confPct = Math.round(det.confidence * 100);
             const isActive = activeId === det.id;
 
             let boxStyle: React.CSSProperties;
+            let labelFits = true;
             if (usePixelScaling) {
               const scaled = scaleBox(det.box, imageInfo, renderedSize);
+              labelFits = scaled.width >= MIN_LABEL_WIDTH_PX && scaled.height >= MIN_LABEL_HEIGHT_PX;
               boxStyle = {
                 left: `${scaled.left}px`,
                 top: `${scaled.top}px`,
@@ -124,12 +187,14 @@ export function DetectionOverlay({
                   isActive ? 'z-20 ring-2 ring-white/90' : 'z-10'
                 }`}
               >
-                <span
-                  className={`absolute left-0 top-0 inline-flex max-w-full items-center gap-1 truncate rounded-br px-1 py-0.5 text-[10px] font-semibold leading-none shadow-sm ${gradeStyle.badgeBg} ${gradeStyle.badgeText}`}
-                >
-                  <span>{det.type}</span>
-                  <span>{confPct}%</span>
-                </span>
+                {(isActive || (showLabels && labelFits)) && (
+                  <span
+                    className={`absolute left-0 top-0 inline-flex items-center gap-1 ${labelFits ? 'max-w-full truncate' : 'whitespace-nowrap'} rounded-br px-1 py-0.5 text-[10px] font-semibold leading-none shadow-sm ${gradeStyle.badgeBg} ${gradeStyle.badgeText}`}
+                  >
+                    <span>{det.type}</span>
+                    <span>{confPct}%</span>
+                  </span>
+                )}
               </div>
             );
           })}
@@ -137,6 +202,7 @@ export function DetectionOverlay({
       </div>
 
       <p className="text-xs text-slate-500">
+        {detections.length === 0 && 'No pallets were detected in this photo. '}
         Original resolution: {imageInfo.width} × {imageInfo.height} px
         {usePixelScaling &&
           ` · Displayed at ${Math.round(renderedSize.width)} × ${Math.round(renderedSize.height)} px`}

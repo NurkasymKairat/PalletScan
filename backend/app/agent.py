@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 
 from . import config, llm, pricing
 from .schemas import Detection, Listing, PricingResult
@@ -114,6 +115,15 @@ def template_explanation(
     return " ".join(text)
 
 
+@dataclass
+class LotAnalysis:
+    listing: Listing | None
+    pricing: PricingResult
+    explanation: str
+    llm_provider: str  # provider actually used: openai | anthropic | none
+    llm_error: str | None = None  # why the configured provider was not used
+
+
 def _offline(
     detections: list[Detection], listing_text: str | None, table: dict
 ) -> tuple[Listing | None, PricingResult, str]:
@@ -122,27 +132,39 @@ def _offline(
     return listing, result, template_explanation(detections, listing, result, table)
 
 
-def analyze_lot(
-    detections: list[Detection], listing_text: str | None
-) -> tuple[Listing | None, PricingResult, str]:
-    """Return (listing, pricing, explanation) for a detected lot and optional listing text."""
+def run_analysis(detections: list[Detection], listing_text: str | None) -> LotAnalysis:
+    """Analyze a lot and report which LLM provider was actually used.
+
+    Never raises because of the LLM: any provider failure (wrong key, network,
+    timeout, rate limit, refusal, malformed tool calls, runaway tool loop) falls
+    back to the offline regex + template path with llm_provider == "none" and a
+    note in pricing.notes saying why.
+    """
     table = pricing.load_price_table()
     text = listing_text.strip() if listing_text and listing_text.strip() else None
     provider = llm.get_provider()
     if provider is None:
-        return _offline(detections, text, table)
+        return LotAnalysis(*_offline(detections, text, table), llm_provider="none")
 
-    state: dict = {"listing": None, "pricing": None}
+    skipped = llm.cooldown_reason()
+    if skipped:
+        listing, result, explanation = _offline(detections, text, table)
+        result.notes.append(
+            f"LLM ({provider.name}) {skipped}. The listing was read by the offline extractor."
+        )
+        return LotAnalysis(listing, result, explanation, llm_provider="none", llm_error=skipped)
+
+    state: dict = {"listing": None}
 
     def handler(name: str, args: dict) -> dict:
         if name == "extract_listing_fields":
             state["listing"] = llm.listing_from_fields(args)
             return state["listing"].model_dump()
         if name == "calculate_price":
-            state["pricing"] = pricing.price_lot(detections, state["listing"], table)
+            result = pricing.price_lot(detections, state["listing"], table)
             return {
                 "summary": pricing.summarize(detections, table).model_dump(),
-                "pricing": state["pricing"].model_dump(),
+                "pricing": result.model_dump(),
             }
         raise ValueError(f"unknown tool {name}")
 
@@ -161,8 +183,15 @@ def analyze_lot(
             AGENT_SYSTEM_PROMPT, user, TOOLS, handler, config.llm_max_steps()
         )
     except Exception as exc:
-        log.warning("LLM agent failed (%s); using offline analysis", type(exc).__name__)
-        return _offline(detections, text, table)
+        reason = llm.record_failure(exc)
+        name = getattr(provider, "name", "llm")
+        log.warning("LLM agent (%s) failed: %s; using offline analysis", name, reason)
+        listing, result, explanation = _offline(detections, text, table)
+        result.notes.append(
+            f"LLM ({name}) unavailable: {reason}. "
+            "The listing was read by the offline extractor."
+        )
+        return LotAnalysis(listing, result, explanation, llm_provider="none", llm_error=reason)
 
     listing: Listing | None = None
     if text:
@@ -171,4 +200,12 @@ def analyze_lot(
     result = pricing.price_lot(detections, listing, table)
     if not explanation:
         explanation = template_explanation(detections, listing, result, table)
-    return listing, result, explanation
+    return LotAnalysis(listing, result, explanation, llm_provider=getattr(provider, "name", "llm"))
+
+
+def analyze_lot(
+    detections: list[Detection], listing_text: str | None
+) -> tuple[Listing | None, PricingResult, str]:
+    """Return (listing, pricing, explanation) for a detected lot and optional listing text."""
+    a = run_analysis(detections, listing_text)
+    return a.listing, a.pricing, a.explanation

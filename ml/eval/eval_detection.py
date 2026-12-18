@@ -69,11 +69,11 @@ def predictor_from_file(preds: dict[str, list[dict]], image_names: list[str]) ->
     return predict, {"missing": missing, "unknown_keys": unknown}
 
 
-def yolo_predictor(detect: Callable | None = None) -> Predictor:
+def yolo_predictor(detect: Callable | None = None, allow_mock: bool = False) -> Predictor:
     if detect is None:
         from eval.common import backend_detect
 
-        detect = backend_detect()
+        detect = backend_detect(allow_mock)
     return lambda img: detect(load_image(img))
 
 
@@ -143,12 +143,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--name", default=None, help="result file name (default: detection_<source>)")
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     ap.add_argument("--strict", action="store_true", help="fail if a test photo is missing from the predictions file")
+    ap.add_argument("--allow-mock", action="store_true", help="with --source yolo: score the MOCK detector anyway")
     a = ap.parse_args(argv)
 
     kind = a.source[0]
     coverage = None
     if kind == "yolo" and len(a.source) == 1:
-        predict, label = yolo_predictor(), "yolo"
+        predict, label = yolo_predictor(allow_mock=a.allow_mock), "yolo"
     elif kind == "predictions" and len(a.source) == 2:
         pred_path = Path(a.source[1])
         names = [p.name for p in list_images(a.test_dir / "images")] if (a.test_dir / "images").is_dir() else []

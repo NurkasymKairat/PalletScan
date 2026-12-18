@@ -125,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data", type=Path, default=None,
                     help="JSONL file (default: eval/data/lots.jsonl, else lots.example.jsonl)")
     ap.add_argument("--no-vision", action="store_true", help="only price from ground-truth labels (no detector)")
+    ap.add_argument("--allow-mock", action="store_true", help="score the backend even if it runs the MOCK detector")
     ap.add_argument("--tolerance", type=float, default=TOL)
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     a = ap.parse_args(argv)
@@ -133,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
                              backend_price_lot)
 
     metrics = run(read_jsonl(data), data.parent,
-                  detect=None if a.no_vision else backend_detect(),
+                  detect=None if a.no_vision else backend_detect(a.allow_mock),
                   extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
                   detection_factory=backend_detection_factory(), tol=a.tolerance)
     metrics["data"] = str(data)

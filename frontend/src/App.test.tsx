@@ -208,4 +208,74 @@ describe('PalletScan App', () => {
     expect(box2).toHaveTextContent('standard');
     expect(box2).toHaveTextContent('68%');
   });
+
+  it('hides labels on tiny boxes and lets the user toggle labels', async () => {
+    const detections = [
+      { id: 1, box: { x1: 0, y1: 0, x2: 640, y2: 480 }, type: 'euro' as const, grade: 'grade_1' as const, confidence: 0.9 },
+      { id: 2, box: { x1: 700, y1: 500, x2: 720, y2: 510 }, type: 'standard' as const, grade: 'grade_2' as const, confidence: 0.5 },
+    ];
+    const user = userEvent.setup();
+    const { container } = render(
+      <DetectionOverlay imageUrl="blob:test" imageInfo={{ width: 1280, height: 960 }} detections={detections} />,
+    );
+    const img = container.querySelector('img')!;
+    Object.defineProperty(img, 'clientWidth', { value: 640, configurable: true });
+    Object.defineProperty(img, 'clientHeight', { value: 480, configurable: true });
+    fireEvent.load(img);
+
+    expect(screen.getByTestId('detection-box-1')).toHaveTextContent('euro');
+    expect(screen.getByTestId('detection-box-2')).not.toHaveTextContent('standard');
+
+    await user.click(screen.getByLabelText(/labels/i));
+    expect(screen.getByTestId('detection-box-1')).not.toHaveTextContent('euro');
+  });
+
+  it('clears the previous result when a new analysis fails and ignores double submits', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(makeMockResponse()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Internal failure' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.upload(
+      screen.getByLabelText(/pallet stack photo/i),
+      new File(['img'], 'lot.jpg', { type: 'image/jpeg' }),
+    );
+    await user.click(screen.getByRole('button', { name: /^analyze$/i }));
+    expect(await screen.findByTestId('results-panel')).toBeInTheDocument();
+
+    const form = screen.getByRole('button', { name: /^analyze$/i }).closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(await screen.findByTestId('error-alert')).toHaveTextContent('Internal failure');
+    expect(screen.queryByTestId('results-panel')).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a response that does not match the API contract', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ hello: 'world' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.upload(
+      screen.getByLabelText(/pallet stack photo/i),
+      new File(['img'], 'lot.jpg', { type: 'image/jpeg' }),
+    );
+    await user.click(screen.getByRole('button', { name: /^analyze$/i }));
+    expect(await screen.findByTestId('error-alert')).toHaveTextContent(/expected format/i);
+  });
 });
