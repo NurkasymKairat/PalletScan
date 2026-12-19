@@ -92,3 +92,11 @@ Log of technical and tooling decisions. Newest at the bottom.
 - Training and inference at 1280 px for this mode; the image size is stored with the weights.
 - Open problem: from the short face of a stack only one edge block per nested pair is clearly visible (13 visible blocks on a stack of 25). Options under consideration: a separate label for "block standing for a pair", counting on another edge, or predicting the count from the stack crop.
 - Synthetic CPU run (code-path check only): count MAE 0.23 against labels. No real photos have been used for training yet.
+
+## 16. Synthetic training data (experiment)
+- Manual labelling of blocks is slow, so we test whether renders can replace most of it. `ml/synth/` builds pallet stacks in Blender (nested pairs, yard and truck scenes, both stack orientations) and writes `stack` and `block` labels, exact per-stack counts and `counts.csv` automatically from the 3D scene, with occlusion handled.
+- Tools: the scene generator was written with Claude Code. The parametric EUR pallet model (`ml/synth/assets/eur_pallet.py`) was generated with GPT-6 Astra through Codex and is used unchanged.
+- First run, deliberately tiny (56 renders at 480x640 per model, 12 epochs on CPU), checked on four real photos with known counts. Without ever seeing a real photo the detector found both stacks in a truck photo and counted 54 pallets for a true 50 when only one edge band of blocks is counted; photos of stack rows and of a snowy yard with a back row failed (spurious stack boxes, blocks detected on every edge). Four photos are a sanity check, not a result.
+- Predicting the count directly from a stack crop with a small regressor was off by 1-12 pallets per stack at this data size and is not pursued for now.
+- Conclusion so far: renders can plausibly replace most block labelling but not real data. Plan: a larger render set at higher resolution, mixed with 30-50 real labelled photos, and a real held-out test set with trader counts.
+- Known generator issues at the time of the first run: back-row distractor stacks were placed in front of the front row (fixed in code, not yet re-rendered), and fully hidden stacks still received a `stack` label.
