@@ -2,7 +2,7 @@
 
 Boxes are (x1, y1, x2, y2) tuples in absolute pixels. Labelled items are dicts
 with at least {"box": (x1, y1, x2, y2), "cls": int}; "cls" is the 6-class index
-from pallet_classes.CLASS_NAMES.
+from pallet_classes.CLASS_NAMES (ignored, and may be None, in count-only mode).
 """
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
-from pallet_classes import CLASS_NAMES, NUM_CLASSES, class_to_type_grade
+from pallet_classes import CLASS_NAMES, COUNT_BUCKETS, NUM_CLASSES, class_to_type_grade, count_bucket
 
 Box = Sequence[float]
+NOT_APPLICABLE = "n/a (count-only)"
 
 
 # --------------------------------------------------------------------------- #
@@ -84,6 +85,15 @@ def counting_metrics(gt_counts: Sequence[int], pred_counts: Sequence[int]) -> di
     }
 
 
+def counting_by_bucket(gt_counts: Sequence[int], pred_counts: Sequence[int]) -> dict:
+    """counting_metrics per ground-truth stack size bucket (<=10, 11-20, >20 pallets per photo)."""
+    out = {}
+    for b in COUNT_BUCKETS:
+        idx = [i for i, g in enumerate(gt_counts) if count_bucket(g) == b]
+        out[b] = counting_metrics([gt_counts[i] for i in idx], [pred_counts[i] for i in idx])
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Classification over matched pairs
 # --------------------------------------------------------------------------- #
@@ -122,11 +132,14 @@ def classification_metrics(pairs: Sequence[tuple[int, int]]) -> dict:
     }
 
 
-def evaluate_detections(images: Sequence[tuple[list[dict], list[dict]]], iou_thr: float = 0.5) -> dict:
+def evaluate_detections(images: Sequence[tuple[list[dict], list[dict]]], iou_thr: float = 0.5,
+                        count_only: bool = False) -> dict:
     """Full detection report.
 
     `images` is a list of (ground_truth_items, predicted_items) per photo; each
-    item is {"box": (x1, y1, x2, y2), "cls": int}.
+    item is {"box": (x1, y1, x2, y2), "cls": int}. With count_only, classes are
+    ignored: counting and class-agnostic box metrics only; type/grade accuracy and
+    the confusion matrix are reported as "n/a (count-only)".
     """
     gt_counts, pred_counts, pairs = [], [], []
     missed = extra = 0
@@ -138,26 +151,41 @@ def evaluate_detections(images: Sequence[tuple[list[dict], list[dict]]], iou_thr
         pred_counts.append(len(pred))
         matches, miss, ext = match_boxes([g["box"] for g in gt], [p["box"] for p in pred], iou_thr)
         for i, j, v in matches:
-            pairs.append((gt[i]["cls"], pred[j]["cls"]))
+            pairs.append((gt[i].get("cls"), pred[j].get("cls")))
             ious.append(v)
         missed += len(miss)
         extra += len(ext)
+        if count_only:
+            continue
         for i in miss:
             missed_per_cls[gt[i]["cls"]] += 1
         for j in ext:
             extra_per_cls[pred[j]["cls"]] += 1
     n_gt, n_pred = sum(gt_counts), sum(pred_counts)
+    boxes = {
+        "gt": n_gt, "pred": n_pred, "matched": len(pairs), "missed": missed, "extra": extra,
+        "recall": len(pairs) / n_gt if n_gt else None,
+        "precision": len(pairs) / n_pred if n_pred else None,
+        "mean_iou_matched": sum(ious) / len(ious) if ious else None,
+    }
+    if count_only:
+        return {
+            "mode": "count_only",
+            "iou_threshold": iou_thr,
+            "counting": counting_metrics(gt_counts, pred_counts),
+            "counting_by_stack_size": counting_by_bucket(gt_counts, pred_counts),
+            "boxes": boxes,
+            "classification": NOT_APPLICABLE,
+            "confusion_matrix": NOT_APPLICABLE,
+        }
     return {
+        "mode": "classified",
         "iou_threshold": iou_thr,
         "counting": counting_metrics(gt_counts, pred_counts),
-        "boxes": {
-            "gt": n_gt, "pred": n_pred, "matched": len(pairs), "missed": missed, "extra": extra,
-            "recall": len(pairs) / n_gt if n_gt else None,
-            "precision": len(pairs) / n_pred if n_pred else None,
-            "mean_iou_matched": sum(ious) / len(ious) if ious else None,
-            "missed_per_class": dict(zip(CLASS_NAMES, missed_per_cls)),
-            "extra_per_class": dict(zip(CLASS_NAMES, extra_per_cls)),
-        },
+        "counting_by_stack_size": counting_by_bucket(gt_counts, pred_counts),
+        "boxes": {**boxes,
+                  "missed_per_class": dict(zip(CLASS_NAMES, missed_per_cls)),
+                  "extra_per_class": dict(zip(CLASS_NAMES, extra_per_cls))},
         "classification": classification_metrics(pairs),
         "confusion_matrix": {"labels": CLASS_NAMES, "rows": "ground truth", "cols": "prediction",
                              "matrix": confusion_matrix(pairs)},

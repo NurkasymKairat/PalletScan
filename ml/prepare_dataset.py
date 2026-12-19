@@ -4,6 +4,16 @@
 Photos of the same pallet stack (same session) are kept in ONE split so the test
 set never contains a stack the model has already seen during training.
 
+Class modes:
+  --classes single (default)  ONE class `pallet`: every box becomes class 0, whatever the
+                              export's classes are (1 class of any name, the 6 classes, ...).
+                              The model only counts pallets.
+  --classes six               the 6 PalletScan classes (type x grade), validated/remapped.
+
+An optional `counts.csv` (columns photo,count) in the export holds the trader's true
+pallet count per photo; it is carried through to <out>/counts.csv and compared with the
+number of labelled boxes.
+
 Examples
 --------
     # Roboflow "YOLOv11" export: the zip itself or the unzipped folder
@@ -12,6 +22,9 @@ Examples
 
     # Flat folder (images/ + labels/), group id taken from a CSV
     python ml/prepare_dataset.py --src raw/ --group-csv raw/groups.csv --overwrite
+
+    # 6-class dataset (type x grade)
+    python ml/prepare_dataset.py --src export.zip --classes six --overwrite
 """
 from __future__ import annotations
 
@@ -30,7 +43,8 @@ ML_DIR = Path(__file__).resolve().parent
 if str(ML_DIR) not in sys.path:
     sys.path.insert(0, str(ML_DIR))
 
-from pallet_classes import CLASS_NAMES, NUM_CLASSES  # noqa: E402
+from pallet_classes import (CLASS_MODES, CLASS_NAMES, COUNT_BUCKETS, DEFAULT_CLASS_MODE,  # noqa: E402
+                           NUM_CLASSES, class_names, count_bucket)
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 SPLITS = ("train", "val", "test")
@@ -56,11 +70,12 @@ class LabelReport:
         return not self.errors
 
 
-def parse_label_text(text: str, path: Path | str = "<text>") -> LabelReport:
+def parse_label_text(text: str, path: Path | str = "<text>", num_classes: int | None = NUM_CLASSES) -> LabelReport:
     """Validate the content of one YOLO detection label file.
 
     Errors: wrong number of fields (polygons are rejected), non-numeric values,
-    class id outside 0..5, centre/size outside [0, 1], non-positive width/height.
+    class id outside 0..num_classes-1 (any non-negative id when num_classes is None),
+    centre/size outside [0, 1], non-positive width/height.
     Warnings: box edges sticking out of the image by more than EDGE_TOL.
     """
     rep = LabelReport(path=Path(path))
@@ -80,8 +95,9 @@ def parse_label_text(text: str, path: Path | str = "<text>") -> LabelReport:
         except ValueError:
             rep.errors.append(f"{where}: non-numeric value in {line!r}")
             continue
-        if not cls_f.is_integer() or not 0 <= int(cls_f) < NUM_CLASSES:
-            rep.errors.append(f"{where}: class id {parts[0]} not in 0..{NUM_CLASSES - 1}")
+        if not cls_f.is_integer() or cls_f < 0 or (num_classes is not None and cls_f >= num_classes):
+            rng = f"0..{num_classes - 1}" if num_classes is not None else ">= 0"
+            rep.errors.append(f"{where}: class id {parts[0]} not in {rng}")
             continue
         cls = int(cls_f)
         if not all(0.0 <= v <= 1.0 for v in (xc, yc, w, h)):
@@ -97,12 +113,22 @@ def parse_label_text(text: str, path: Path | str = "<text>") -> LabelReport:
     return rep
 
 
-def validate_label_file(path: Path) -> LabelReport:
+def validate_label_file(path: Path, num_classes: int | None = NUM_CLASSES) -> LabelReport:
     if not path.exists():
         rep = LabelReport(path=path)
         rep.errors.append(f"{path}: label file missing")
         return rep
-    return parse_label_text(path.read_text(encoding="utf-8"), path)
+    return parse_label_text(path.read_text(encoding="utf-8"), path, num_classes)
+
+
+def collapse_to_single_class(text: str) -> str:
+    """Rewrite every box line of a (validated) label file to class 0, coordinates untouched."""
+    lines = []
+    for ln in text.splitlines():
+        parts = ln.split()
+        if len(parts) == 5:
+            lines.append(" ".join(["0"] + parts[1:]))
+    return "\n".join(lines) + ("\n" if lines else "")
 
 
 # --------------------------------------------------------------------------- #
@@ -262,6 +288,64 @@ def grouped_split(groups: dict[str, int], val: float, test: float, seed: int) ->
         out[s].sort()
     return out
 
+# --------------------------------------------------------------------------- #
+# Trader counts (counts.csv: photo,count)
+# --------------------------------------------------------------------------- #
+COUNTS_FILE = "counts.csv"
+
+
+def find_counts_csv(src: Path) -> Path | None:
+    """counts.csv at the top of `src` or one folder down (zip with a top folder)."""
+    for pattern in (COUNTS_FILE, f"*/{COUNTS_FILE}"):
+        hits = sorted(src.glob(pattern))
+        if len(hits) > 1:
+            raise SystemExit(f"ERROR: several {COUNTS_FILE} files under {src}: {[str(h) for h in hits]}")
+        if hits:
+            return hits[0]
+    return None
+
+
+def load_counts_csv(path: Path) -> dict[str, int]:
+    """Trader ground truth: CSV with header 'photo,count' -> {photo file name: count}.
+
+    Raises SystemExit with a readable message on a missing header, a non-integer or
+    negative count, or the same photo listed twice with different counts.
+    """
+    out: dict[str, int] = {}
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        fields = [h.strip().lower() for h in (reader.fieldnames or [])]
+        if not {"photo", "count"} <= set(fields):
+            raise SystemExit(f"ERROR: {path} must have a header with columns 'photo,count'")
+        reader.fieldnames = fields
+        for lineno, row in enumerate(reader, start=2):
+            photo = (row.get("photo") or "").strip()
+            raw = (row.get("count") or "").strip()
+            if not photo and not raw:
+                continue
+            try:
+                n = int(raw)
+                if n < 0:
+                    raise ValueError
+            except ValueError:
+                raise SystemExit(f"ERROR: {path}:{lineno}: count must be a whole number >= 0, got {raw!r}") from None
+            if photo in out and out[photo] != n:
+                raise SystemExit(f"ERROR: {path}:{lineno}: {photo} listed twice with different counts")
+            out[photo] = n
+    return out
+
+
+def lookup_count(counts: dict[str, int], image: Path | str) -> int | None:
+    """Trader count of a photo: by file name, stem, or the Roboflow-cleaned stem
+    (Roboflow renames stack012_01.jpg to stack012_01_jpg.rf.<hash>.jpg)."""
+    image = Path(image)
+    stem = clean_stem(image.stem)
+    for key in (image.name, image.stem, stem):
+        if key in counts:
+            return counts[key]
+    by_stem = {clean_stem(Path(k).stem): v for k, v in counts.items()}
+    return by_stem.get(stem)
+
 
 # --------------------------------------------------------------------------- #
 # Statistics
@@ -271,7 +355,7 @@ def class_counts(label_files: list[Path | None]) -> Counter:
     for lf in label_files:
         if lf is None or not lf.exists():
             continue
-        for cls, *_ in parse_label_text(lf.read_text(encoding="utf-8"), lf).boxes:
+        for cls, *_ in parse_label_text(lf.read_text(encoding="utf-8"), lf, None).boxes:
             c[cls] += 1
     return c
 
@@ -288,6 +372,10 @@ def balance_table(per_split: dict[str, Counter], images: dict[str, int]) -> str:
         rows.append(row)
     rows.append(["boxes"] + [str(sum(c.values())) for c in per_split.values()] + [str(sum(total_c.values()))])
     rows.append(["images"] + [str(images.get(s, 0)) for s in per_split] + [str(sum(images.values()))])
+    return _table(header, rows)
+
+
+def _table(header: list[str], rows: list[list[str]]) -> str:
     widths = [max(len(r[i]) for r in rows + [header]) for i in range(len(header))]
     fmt = lambda r: "  ".join(v.ljust(w) for v, w in zip(r, widths))  # noqa: E731
     return "\n".join([fmt(header), fmt(["-" * w for w in widths])] + [fmt(r) for r in rows])
@@ -308,8 +396,40 @@ def imbalance_warnings(per_split: dict[str, Counter], min_share: float = MIN_CLA
     return warns
 
 
-def dataset_counts(root: Path) -> dict:
-    """Images/boxes per split of a prepared dataset (used by train.py sidecar)."""
+def boxes_per_photo_stats(counts: list[int]) -> dict:
+    """min/median/max/mean boxes per photo and a histogram by stack size bucket."""
+    if not counts:
+        return {"photos": 0, "min": None, "median": None, "max": None, "mean": None,
+                "buckets": {b: 0 for b in COUNT_BUCKETS}}
+    import statistics
+
+    buckets = Counter(count_bucket(n) for n in counts)
+    return {"photos": len(counts), "min": min(counts), "median": statistics.median(counts), "max": max(counts),
+            "mean": round(sum(counts) / len(counts), 2), "buckets": {b: buckets[b] for b in COUNT_BUCKETS}}
+
+
+def count_stats_table(per_split: dict[str, list[int]]) -> str:
+    """Boxes-per-photo table (single-class mode): what matters for counting."""
+    scopes = {**per_split, "all": [n for v in per_split.values() for n in v]}
+    stats = {k: boxes_per_photo_stats(v) for k, v in scopes.items()}
+    header = ["pallets per photo"] + list(scopes)
+    rows = [["photos"] + [str(stats[k]["photos"]) for k in scopes],
+            ["boxes"] + [str(sum(scopes[k])) for k in scopes]]
+    for key in ("min", "median", "max", "mean"):
+        rows.append([key] + [("-" if stats[k][key] is None else f"{stats[k][key]:g}") for k in scopes])
+    for b in COUNT_BUCKETS:
+        rows.append([f"photos with {b}"] + [str(stats[k]["buckets"][b]) for k in scopes])
+    return _table(header, rows)
+
+
+def dataset_counts(root: Path, names: list[str] | None = None) -> dict:
+    """Images/boxes per split of a prepared dataset (used by train.py sidecar).
+
+    `names` defaults to the class names in <root>/data.yaml (6 classes if absent).
+    """
+    if names is None:
+        names = read_names_from_export(root) if (root / "data.yaml").exists() else None
+        names = names or CLASS_NAMES
     out = {}
     for s in SPLITS:
         img_dir, lab_dir = root / s / "images", root / s / "labels"
@@ -318,19 +438,23 @@ def dataset_counts(root: Path) -> dict:
         imgs = [p for p in img_dir.iterdir() if p.suffix.lower() in IMAGE_EXTS]
         c = class_counts([lab_dir / (p.stem + ".txt") for p in imgs])
         out[s] = {"images": len(imgs), "boxes": sum(c.values()),
-                  "per_class": {CLASS_NAMES[k]: c[k] for k in range(NUM_CLASSES)}}
+                  "per_class": {n: c[k] for k, n in enumerate(names)}}
+        extra = sorted(k for k in c if k >= len(names))
+        if extra:
+            out[s]["unknown_class_ids"] = extra
     return out
 
 
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
-def write_data_yaml(out: Path) -> Path:
+def write_data_yaml(out: Path, names: list[str] | None = None) -> Path:
     import yaml
 
+    names = list(names or CLASS_NAMES)
     p = out / "data.yaml"
     data = {"path": str(out.resolve()), "train": "train/images", "val": "val/images",
-            "test": "test/images", "nc": NUM_CLASSES, "names": dict(enumerate(CLASS_NAMES))}
+            "test": "test/images", "nc": len(names), "names": dict(enumerate(names))}
     p.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
     return p
 
@@ -338,7 +462,9 @@ def write_data_yaml(out: Path) -> Path:
 def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed: int = 42,
             group_regex: str | None = DEFAULT_GROUP_REGEX, group_csv: Path | None = None,
             overwrite: bool = False, skip_invalid: bool = False, allow_unlabeled: bool = False,
-            link: bool = False, log=print) -> dict:
+            link: bool = False, classes: str = DEFAULT_CLASS_MODE, log=print) -> dict:
+    if classes not in CLASS_MODES:
+        raise SystemExit(f"ERROR: --classes must be one of {CLASS_MODES}, got {classes!r}")
     src, out = src.expanduser().resolve(), out.expanduser().resolve()
     if src.is_file() and src.suffix.lower() == ".zip":
         if link:
@@ -352,7 +478,7 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
                 zf.extractall(tmp)
             summary = prepare(Path(tmp), out, val=val, test=test, seed=seed, group_regex=group_regex,
                               group_csv=group_csv, overwrite=overwrite, skip_invalid=skip_invalid,
-                              allow_unlabeled=allow_unlabeled, link=False, log=log)
+                              allow_unlabeled=allow_unlabeled, link=False, classes=classes, log=log)
         summary["src"] = str(src)
         (out / "splits.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
         return summary
@@ -365,9 +491,25 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             raise SystemExit(f"ERROR: {out} is not empty (use --overwrite to replace it)")
         shutil.rmtree(out)
 
-    remap = class_remap(read_names_from_export(src))
-    if remap:
-        log(f"NOTE: export class order differs from PalletScan order; remapping ids {remap}")
+    names_out = class_names(classes)
+    export_names = read_names_from_export(src)
+    remap = None
+    if classes == "six":
+        remap = class_remap(export_names)
+        if remap:
+            log(f"NOTE: export class order differs from PalletScan order; remapping ids {remap}")
+        num_classes: int | None = NUM_CLASSES
+    else:
+        # single: any class id of the export becomes 0 `pallet`; ids are only checked
+        # against the export's own class list when it has one.
+        num_classes = len(export_names) if export_names else None
+        log(f"Class mode: single - every box becomes class 0 'pallet' "
+            f"(export classes: {export_names if export_names else 'unknown, no data.yaml'})")
+
+    counts_path = find_counts_csv(src)
+    trader_counts = load_counts_csv(counts_path) if counts_path else {}
+    if counts_path:
+        log(f"Trader counts: {counts_path.name} with {len(trader_counts)} photo(s)")
 
     samples = find_samples(src)
     if not samples:
@@ -375,10 +517,16 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
 
     # ---- validate labels
     kept, n_err, n_warn = [], 0, 0
-    remapped_text: dict[Path, str] = {}
+    label_text: dict[Path, str] = {}
+    source_class_boxes: Counter = Counter()
     for s in samples:
         if s.label is None:
-            if allow_unlabeled:
+            n_trader = lookup_count(trader_counts, s.image)
+            if n_trader:
+                log(f"WARNING: no label file for {s.image.name} (trader count {n_trader}) - skipped. To score it "
+                    f"before labelling, copy it into {out / 'test' / 'images'} without a label file "
+                    "(eval_detection.py --counts scores it against the trader count).")
+            elif allow_unlabeled:
                 kept.append(s)
             else:
                 log(f"WARNING: no label file for {s.image} - skipped (use --allow-unlabeled for background photos)")
@@ -392,8 +540,7 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
                     parts[0] = str(remap[int(parts[0])])
                 lines.append(" ".join(parts))
             text = "\n".join(lines) + ("\n" if lines else "")
-            remapped_text[s.label] = text
-        rep = parse_label_text(text, s.label)
+        rep = parse_label_text(text, s.label, num_classes)
         for w in rep.warnings:
             log(f"WARNING: {w}")
         n_warn += len(rep.warnings)
@@ -405,9 +552,25 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
                 continue
             log(f"  -> dropping {s.image.name}")
             continue
+        if classes == "single":
+            source_class_boxes.update(b[0] for b in rep.boxes)
+            text = collapse_to_single_class(text)
+        label_text[s.label] = text
         kept.append(s)
     if n_err and not skip_invalid:
         raise SystemExit(f"ERROR: {n_err} invalid label line(s). Fix them or pass --skip-invalid to drop those photos.")
+
+    mapping: list[dict] = []
+    if classes == "single":
+        for cid in sorted(source_class_boxes):
+            src_name = export_names[cid] if export_names and cid < len(export_names) else f"class {cid}"
+            mapping.append({"source_id": cid, "source_name": src_name, "target": "0 pallet",
+                            "boxes": source_class_boxes[cid]})
+        log("Class mapping (everything -> 0 pallet):")
+        for m in mapping:
+            log(f"  {m['source_id']} {m['source_name']!r:30s} -> 0 pallet   {m['boxes']} boxes")
+        if not mapping:
+            log("  (no boxes)")
 
     # ---- duplicate names (Roboflow train/valid/test may contain the same name)
     names = Counter(s.image.name for s in kept)
@@ -426,8 +589,12 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
 
     # ---- write
     per_split_counts: dict[str, Counter] = {s: Counter() for s in SPLITS}
+    per_split_photo_boxes: dict[str, list[int]] = {s: [] for s in SPLITS}
     images: dict[str, int] = Counter()
     manifest: dict[str, list] = {s: [] for s in SPLITS}
+    counts_rows: list[tuple[str, int, str]] = []
+    mismatches: list[str] = []
+    used_count_keys: set[str] = set()
     for s in kept:
         split = group_to_split[s.group]
         img_dst = out / split / "images" / s.image.name
@@ -438,40 +605,84 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             img_dst.symlink_to(s.image)
         else:
             shutil.copy2(s.image, img_dst)
-        text = remapped_text.get(s.label) if s.label else None
-        if text is None:
-            text = s.label.read_text(encoding="utf-8") if s.label else ""
+        text = label_text.get(s.label, "") if s.label else ""
         lab_dst.write_text(text, encoding="utf-8")
-        for cls, *_ in parse_label_text(text).boxes:
+        boxes = parse_label_text(text, lab_dst, None).boxes
+        for cls, *_ in boxes:
             per_split_counts[split][cls] += 1
+        per_split_photo_boxes[split].append(len(boxes))
         images[split] += 1
-        manifest[split].append({"image": s.image.name, "group": s.group})
+        entry = {"image": s.image.name, "group": s.group}
+        n_trader = lookup_count(trader_counts, s.image)
+        if n_trader is not None:
+            entry["trader_count"] = n_trader
+            counts_rows.append((s.image.name, n_trader, split))
+            used_count_keys.add(clean_stem(s.image.stem))
+            if s.label is not None and n_trader != len(boxes):
+                mismatches.append(f"{s.image.name}: {len(boxes)} labelled boxes, trader count {n_trader}")
+        manifest[split].append(entry)
     for s in SPLITS:
         (out / s / "images").mkdir(parents=True, exist_ok=True)
         (out / s / "labels").mkdir(parents=True, exist_ok=True)
 
+    if counts_path:
+        # One file for all splits; photo = output file name, so eval_detection.py --counts
+        # can use it directly for the test split (other rows are ignored there).
+        with open(out / COUNTS_FILE, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["photo", "count", "split"])
+            w.writerows(sorted(counts_rows, key=lambda r: (r[2], r[0])))
+        unused = sorted(k for k in trader_counts if clean_stem(Path(k).stem) not in used_count_keys)
+        if unused:
+            log(f"WARNING: {len(unused)} row(s) of {counts_path.name} match no kept photo, e.g. {unused[:3]}")
+
     summary = {
         "src": str(src), "seed": seed, "val_fraction": val, "test_fraction": test,
+        "classes": classes, "names": names_out,
         "group_regex": None if group_csv else group_regex,
         "group_csv": str(group_csv) if group_csv else None,
         "groups": {s: split_groups[s] for s in SPLITS},
         "images": {s: images[s] for s in SPLITS},
         "boxes": {s: sum(per_split_counts[s].values()) for s in SPLITS},
-        "per_class": {s: {CLASS_NAMES[k]: per_split_counts[s][k] for k in range(NUM_CLASSES)} for s in SPLITS},
         "files": manifest,
     }
+    if classes == "six":
+        summary["per_class"] = {s: {CLASS_NAMES[k]: per_split_counts[s][k] for k in range(NUM_CLASSES)}
+                                for s in SPLITS}
+    else:
+        summary["class_mapping"] = mapping
+        summary["boxes_per_photo"] = {s: boxes_per_photo_stats(per_split_photo_boxes[s]) for s in SPLITS}
+        summary["boxes_per_photo"]["all"] = boxes_per_photo_stats(
+            [n for s in SPLITS for n in per_split_photo_boxes[s]])
+    if counts_path:
+        summary["trader_counts"] = {"file": str(counts_path), "photos": len(counts_rows),
+                                    "label_mismatches": mismatches}
     (out / "splits.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-    yaml_path = write_data_yaml(out)
+    yaml_path = write_data_yaml(out, names_out)
 
     log("")
     log(f"Groups: train={len(split_groups['train'])} val={len(split_groups['val'])} test={len(split_groups['test'])} "
         f"(total {len(group_sizes)})")
-    log(balance_table(per_split_counts, dict(images)))
-    log("")
-    for w in imbalance_warnings(per_split_counts):
-        log(f"WARNING: {w}")
-    log(f"\nWrote {sum(images.values())} photos to {out}  (label warnings: {n_warn})")
+    if classes == "six":
+        log(balance_table(per_split_counts, dict(images)))
+        log("")
+        for w in imbalance_warnings(per_split_counts):
+            log(f"WARNING: {w}")
+    else:
+        log(count_stats_table(per_split_photo_boxes))
+    if mismatches:
+        log("")
+        log(f"WARNING: {len(mismatches)} photo(s) where the number of labelled boxes differs from the trader "
+            "count (check for missed or extra boxes):")
+        for m in mismatches[:20]:
+            log(f"  {m}")
+        if len(mismatches) > 20:
+            log(f"  ... and {len(mismatches) - 20} more (see splits.json)")
+    log(f"\nWrote {sum(images.values())} photos to {out}  (classes: {classes} {names_out}, "
+        f"label warnings: {n_warn})")
     log(f"Ultralytics data file: {yaml_path}")
+    if counts_path:
+        log(f"Trader counts: {out / COUNTS_FILE} ({len(counts_rows)} photos)")
     return summary
 
 
@@ -480,6 +691,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--src", type=Path, required=True,
                     help="Roboflow YOLO export (unzipped folder or the .zip itself) or flat images+labels folder")
     ap.add_argument("--out", type=Path, default=ML_DIR / "datasets" / "pallets")
+    ap.add_argument("--classes", choices=CLASS_MODES, default=DEFAULT_CLASS_MODE,
+                    help="'single' (default): one class 'pallet', count only; 'six': type x grade")
     ap.add_argument("--val", type=float, default=0.15, help="fraction of photos for val (default 0.15)")
     ap.add_argument("--test", type=float, default=0.15, help="fraction of photos for test (default 0.15)")
     ap.add_argument("--seed", type=int, default=42)
@@ -494,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     prepare(a.src, a.out, val=a.val, test=a.test, seed=a.seed, group_regex=a.group_regex,
             group_csv=a.group_csv, overwrite=a.overwrite, skip_invalid=a.skip_invalid,
-            allow_unlabeled=a.allow_unlabeled, link=a.link)
+            allow_unlabeled=a.allow_unlabeled, link=a.link, classes=a.classes)
     return 0
 
 

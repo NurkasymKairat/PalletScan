@@ -18,7 +18,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 if str(ML_DIR) not in sys.path:
     sys.path.insert(0, str(ML_DIR))
 
-from pallet_classes import CLASS_NAMES, class_to_type_grade, type_grade_to_class  # noqa: E402
+from pallet_classes import CLASS_NAMES, UNKNOWN, class_to_type_grade, mode_of_names, type_grade_to_class  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -55,6 +55,14 @@ def backend_detect(allow_mock: bool = False) -> Callable:
     return det.detect
 
 
+def backend_model_mode() -> str | None:
+    """'count_only' / 'classified' of the backend detector, None if the backend is not importable."""
+    try:
+        return _backend_import("app.detector").detector_info().get("model_mode")
+    except SystemExit:
+        return None
+
+
 def backend_extract_listing() -> Callable:
     return _backend_import("app.llm").extract_listing
 
@@ -87,20 +95,31 @@ def to_dict(obj: Any) -> dict:
 
 
 def detection_to_item(det: Any) -> dict:
-    """Detection (schema object or dict) -> {"box": (x1,y1,x2,y2), "cls": int, "confidence": float}."""
+    """Detection (schema object or dict) -> {"box": (x1,y1,x2,y2), "cls": int | None, "confidence": float}.
+
+    `cls` is the 6-class index, or None for a count-only detection (type/grade "unknown").
+    """
     d = to_dict(det)
     b = d["box"]
     b = to_dict(b) if not isinstance(b, (list, tuple)) else {"x1": b[0], "y1": b[1], "x2": b[2], "y2": b[3]}
     return {
         "box": (float(b["x1"]), float(b["y1"]), float(b["x2"]), float(b["y2"])),
-        "cls": type_grade_to_class(str(d["type"]), str(d["grade"])),
+        "cls": (None if UNKNOWN in (str(d.get("type")), str(d.get("grade")))
+                else type_grade_to_class(str(d["type"]), str(d["grade"]))),
         "confidence": float(d.get("confidence", 1.0) if d.get("confidence") is not None else 1.0),
     }
 
 
-def item_to_detection_dict(item: dict, idx: int) -> dict:
-    """Inverse of detection_to_item, in the backend Detection schema shape."""
-    t, g = class_to_type_grade(item["cls"])
+def item_to_detection_dict(item: dict, idx: int, count_only: bool = False) -> dict:
+    """Inverse of detection_to_item, in the backend Detection schema shape.
+
+    count_only (or cls None): type/grade "unknown" - a one-class label `0 pallet`, or a
+    6-class label scored as a count-only model would see it.
+    """
+    if count_only or item.get("cls") is None:
+        t = g = UNKNOWN
+    else:
+        t, g = class_to_type_grade(item["cls"])
     x1, y1, x2, y2 = item["box"]
     return {"id": idx, "box": {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, "type": t, "grade": g,
             "confidence": float(item.get("confidence", 1.0))}
@@ -120,6 +139,39 @@ def read_yolo_labels(label_path: Path, width: int, height: int) -> list[dict]:
         items.append({"box": ((xc - w / 2) * width, (yc - h / 2) * height,
                               (xc + w / 2) * width, (yc + h / 2) * height), "cls": cls, "confidence": 1.0})
     return items
+
+
+def dataset_class_names(split_dir: Path) -> list[str] | None:
+    """Class names of a prepared dataset from <split_dir>/../data.yaml (None if absent)."""
+    p = Path(split_dir).parent / "data.yaml"
+    if not p.is_file():
+        return None
+    import yaml
+
+    names = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("names")
+    if isinstance(names, dict):
+        names = [names[k] for k in sorted(names)]
+    return [str(n) for n in names] if names else None
+
+
+def dataset_label_mode(split_dir: Path) -> str | None:
+    """'single' / 'six' for the dataset the split belongs to, None if unknown."""
+    return mode_of_names(dataset_class_names(split_dir))
+
+
+def load_trader_counts(path: Path) -> dict[str, int]:
+    """counts.csv (photo,count) -> {photo: count}; same rules as prepare_dataset.py."""
+    from prepare_dataset import load_counts_csv
+
+    if not Path(path).is_file():
+        raise SystemExit(f"ERROR: counts file not found: {path}")
+    return load_counts_csv(Path(path))
+
+
+def trader_count_of(counts: dict[str, int], image: Path) -> int | None:
+    from prepare_dataset import lookup_count
+
+    return lookup_count(counts, image)
 
 
 def image_size(path: Path) -> tuple[int, int]:

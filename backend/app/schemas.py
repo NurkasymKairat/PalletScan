@@ -8,9 +8,20 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 
 from . import config
 
-PalletType = Literal["euro", "standard"]
-PalletGrade = Literal["grade_1", "grade_2", "needs_repair"]
+# "unknown" comes from a count-only model: type and grade are then BOTH "unknown".
+PalletType = Literal["euro", "standard", "unknown"]
+PalletGrade = Literal["grade_1", "grade_2", "needs_repair", "unknown"]
 Verdict = Literal["good_deal", "fair", "overpriced", "unknown"]
+ModelMode = Literal["count_only", "classified"]
+
+
+def _check_type_grade(ptype: str, grade: str) -> None:
+    """Type and grade are either both known or both "unknown" (count-only model)."""
+    if (ptype == config.UNKNOWN) != (grade == config.UNKNOWN):
+        raise ValueError(
+            f"type {ptype!r} with grade {grade!r}: type and grade must both be 'unknown' "
+            "(count-only model) or both be known"
+        )
 
 
 class Box(BaseModel):
@@ -28,6 +39,11 @@ class Detection(BaseModel):
     type: PalletType
     grade: PalletGrade
     confidence: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _type_grade(self) -> Detection:
+        _check_type_grade(self.type, self.grade)
+        return self
 
 
 class ImageInfo(BaseModel):
@@ -70,6 +86,8 @@ class Meta(BaseModel):
     model_version: str
     detector: str
     llm_provider: str
+    # count_only: the model only counts pallets (all detections unknown/unknown, flat price).
+    model_mode: ModelMode
 
 
 class PhotoResult(BaseModel):
@@ -131,6 +149,11 @@ class RepriceDetection(BaseModel):
     grade: PalletGrade
     confidence: float = Field(ge=0.0, le=1.0)
 
+    @model_validator(mode="after")
+    def _type_grade(self) -> RepriceDetection:
+        _check_type_grade(self.type, self.grade)
+        return self
+
     def to_detection(self) -> Detection:
         return Detection(id=self.id, box=Box(**self.box.model_dump()), type=self.type,
                          grade=self.grade, confidence=self.confidence)
@@ -183,3 +206,4 @@ class HealthResponse(BaseModel):
     status: Literal["ok"]
     detector: Literal["yolo", "mock"]
     llm_provider: Literal["openai", "anthropic", "none"]
+    model_mode: ModelMode

@@ -7,12 +7,12 @@ Errors are JSON `{"detail": "..."}` with a readable string: `413` too large, `41
 
 ## GET /api/health
 ```json
-{"status": "ok", "detector": "yolo", "llm_provider": "openai"}
+{"status": "ok", "detector": "yolo", "llm_provider": "openai", "model_mode": "count_only"}
 ```
-`detector` is `yolo` or `mock`; `llm_provider` is `openai`, `anthropic` or `none`.
+`detector` is `yolo` or `mock`; `llm_provider` is `openai`, `anthropic` or `none`; `model_mode` is the same value as `meta.model_mode` in `/api/analyze` (see below).
 
 ## GET /api/prices
-Returns the price table from `backend/data/prices.yaml` as JSON.
+Returns the price table from `backend/data/prices.yaml` as JSON: `currency`, `prices` (type -> grade -> unit price), `unsorted_price` (flat price per unsorted pallet, used by a count-only model; `null` when not set) and `settings`.
 
 ## POST /api/analyze
 `multipart/form-data`:
@@ -57,9 +57,20 @@ Response:
     "quantity_mismatch": false, "notes": ["..."]
   },
   "explanation": "short human-readable text",
-  "meta": {"model_version": "mock", "detector": "mock", "llm_provider": "none"}
+  "meta": {"model_version": "mock", "detector": "mock", "llm_provider": "none", "model_mode": "classified"}
 }
 ```
+
+### Count-only model (`meta.model_mode == "count_only"`)
+The first trained model only counts pallets (one class `pallet`); type and grade are not recognised. Then:
+- every detection has `"type": "unknown", "grade": "unknown"`;
+- `summary.by_class` has a single row `{"type": "unknown", "grade": "unknown", "count": N, "unit_price": P, "subtotal": N*P}`, where `P` is the flat `unsorted_price` from `prices.yaml`;
+- `pricing.suggested_price` = `N * P`; `pricing.notes` starts (after the photo notes) with a note that the model only counts pallets and the price assumes the flat unsorted price, e.g. `"The model only counts pallets; it does not recognise type or grade. The price assumes the flat price for unsorted pallets, 2 200 KZT per pallet."`;
+- verdict, quantity mismatch and all other rules are unchanged.
+
+`model_mode` is `"classified"` for the 6-class model (type x grade as before). The mock detector reports `"classified"` (random classes) unless the server runs with `PALLET_MOCK_MODE=count_only`, in which case it returns the same boxes as `unknown`/`unknown` and reports `"count_only"` (for frontend testing).
+
+If `unsorted_price` is missing from `prices.yaml`, the 6-class path works as before; a server whose loaded model is count-only (or `PALLET_MOCK_MODE=count_only`) refuses to start with a clear error, and pricing `unknown` detections (e.g. via `/api/reprice`) returns `503` naming `unsorted_price`.
 
 ### Photos
 - `photos[i].index` is the 0-based position in the upload order; `filename` is the uploaded file name without any directory part (`photoN` if the client sent none).
@@ -73,7 +84,8 @@ Response:
 ### Totals and pricing
 - `summary` and `pricing` are computed over all detections of photos with `included == true`.
 - **Deprecated:** top-level `image` and `detections` are the FIRST photo's (`photos[0]`), whether or not it is included; kept for single-photo clients. New clients should use `photos`.
-- `type`: `euro` | `standard`. `grade`: `grade_1` | `grade_2` | `needs_repair`.
+- `type`: `euro` | `standard` | `unknown`. `grade`: `grade_1` | `grade_2` | `needs_repair` | `unknown`. `unknown` comes only from a count-only model, and then type and grade are both `unknown`.
+- `summary.by_class` order: the 6 classes in class order, then the `unknown`/`unknown` row.
 - `verdict`: `good_deal` | `fair` | `overpriced` | `unknown`.
 - `listing` is `null` when no text was sent; its fields are `null` when not found.
 - `seller_price` is the price of the whole lot.
@@ -104,7 +116,7 @@ Re-computes `summary`, `pricing` and `explanation` after the user turns photos o
 ```
 - `photos`: 1..10 items, `index` an integer 0..9, unique; `included` a JSON boolean; `detections` as returned by `/api/analyze` for that photo. At most 2000 detections in total.
 - `listing`: the `listing` object from the `/api/analyze` response, or `null`/omitted. Its fields are optional; `claimed_quantity` and `seller_price` are non-negative integers or `null`, `city` at most 200 characters, `currency` at most 10 characters.
-- Each detection: `type`/`grade` from the enums above, `confidence` in 0..1, `box` with finite coordinates in 0..100000 and `x1 < x2`, `y1 < y2`; `id` a non-negative integer.
+- Each detection: `type`/`grade` from the enums above (including `unknown`; type and grade must be both `unknown` or both known, otherwise `422`), `confidence` in 0..1, `box` with finite coordinates in 0..100000 and `x1 < x2`, `y1 < y2`; `id` a non-negative integer.
 - Extra keys inside photo and detection objects are ignored, so the photo objects from `/api/analyze` may be sent back as they are with `included` changed (their `count`, `image`, `filename`, `duplicate_of` are not used). Any client-sent price, count or summary is never used: everything is recomputed. Unknown top-level keys and unknown `listing` keys are rejected.
 - Invalid input -> `422` with a string `detail`; a body over 2 MB -> `413`.
 
@@ -115,4 +127,6 @@ Response (same shapes as in `/api/analyze`):
 `pricing.notes` lists excluded photos (`"Excluded from the totals: photo 2."`, 1-based) and, with several included photos, the summing note. With no photo included, `summary.total` is 0, `suggested_price` is 0 and the notes say so.
 
 ## Class order of the YOLO model
-`0 euro_grade_1, 1 euro_grade_2, 2 euro_needs_repair, 3 standard_grade_1, 4 standard_grade_2, 5 standard_needs_repair`
+- Count-only model (default): one class, `0 pallet`. Any single class name is accepted (`pallet`, `Pallets`, `паллета`, ... silently; an unexpected name with a warning in the server log).
+- Classified model: `0 euro_grade_1, 1 euro_grade_2, 2 euro_needs_repair, 3 standard_grade_1, 4 standard_grade_2, 5 standard_needs_repair`.
+- Weights with several classes that are not these (e.g. stock COCO `yolo11n.pt`) are rejected; the server then uses the mock detector.

@@ -17,6 +17,14 @@ prices:
     grade_2: 2000
     needs_repair: 1000
 
+# Flat price per UNSORTED pallet (type and grade not known), KZT. Used when the
+# detector only counts pallets (count-only model: every detection is
+# type/grade "unknown"); traders buy mixed lots at such a flat per-pallet price.
+# PLACEHOLDER - the team's pricing expert sets the real value.
+# If this key is removed, a count-only model cannot be priced: the backend refuses
+# to start with a count-only model and pricing unknown pallets returns 503.
+unsorted_price: 2200
+
 settings:
   # difference_pct = (seller_price - suggested_price) / suggested_price * 100
   verdict:

@@ -10,6 +10,8 @@ interface LotPhotosProps {
   pendingIndex: number | null;
   repriceError: string | null;
   onToggleInclude: (index: number, included: boolean) => void;
+  /** Count-only model: the per-photo counts are shown large and boxes are numbered. */
+  countOnly?: boolean;
 }
 
 function pallets(n: number): string {
@@ -26,6 +28,7 @@ export function LotPhotos({
   pendingIndex,
   repriceError,
   onToggleInclude,
+  countOnly = false,
 }: LotPhotosProps) {
   const [selected, setSelected] = useState(photos[0]?.index ?? 0);
   const current = photos.find((p) => p.index === selected) ?? photos[0];
@@ -120,9 +123,18 @@ export function LotPhotos({
                     </span>
                   )}
                 </span>
-                <span className="block px-1.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
-                  {pallets(p.count)}
-                </span>
+                {countOnly ? (
+                  <span className="flex items-baseline gap-1 px-1.5 py-1 tabular-nums text-slate-700">
+                    <span className="text-base font-bold leading-none text-slate-900">{p.count}</span>
+                    <span className="text-[11px] font-medium">
+                      pallet{p.count === 1 ? '' : 's'}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="block px-1.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
+                    {pallets(p.count)}
+                  </span>
+                )}
               </button>
             </li>
           );
@@ -131,18 +143,43 @@ export function LotPhotos({
 
       <div className="space-y-3 border-t border-slate-100 pt-4" data-testid="selected-photo">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-800">
-              Photo {position + 1} of {photos.length}
-            </p>
-            <p
-              className="truncate text-xs text-slate-500"
-              title={current.filename}
-              data-testid="selected-photo-filename"
-            >
-              {current.filename} · <span data-testid="selected-photo-count">{pallets(current.count)}</span>
-            </p>
-          </div>
+          {countOnly ? (
+            <div className="flex min-w-0 items-center gap-3">
+              <p className="shrink-0 tabular-nums leading-none text-slate-900">
+                <span className="text-3xl font-bold" data-testid="selected-photo-count">
+                  {current.count}
+                </span>{' '}
+                <span className="text-sm font-medium text-slate-600">
+                  pallet{current.count === 1 ? '' : 's'}
+                </span>
+              </p>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-800">
+                  Photo {position + 1} of {photos.length}
+                </p>
+                <p
+                  className="truncate text-xs text-slate-500"
+                  title={current.filename}
+                  data-testid="selected-photo-filename"
+                >
+                  {current.filename}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-800">
+                Photo {position + 1} of {photos.length}
+              </p>
+              <p
+                className="truncate text-xs text-slate-500"
+                title={current.filename}
+                data-testid="selected-photo-filename"
+              >
+                {current.filename} · <span data-testid="selected-photo-count">{pallets(current.count)}</span>
+              </p>
+            </div>
+          )}
           <label className="inline-flex cursor-pointer select-none items-center gap-2 text-sm font-medium text-slate-700">
             <input
               type="checkbox"
@@ -186,6 +223,7 @@ export function LotPhotos({
           imageInfo={current.image}
           detections={current.detections}
           photoLabel={`Photo ${position + 1}`}
+          countOnly={countOnly}
         />
       </div>
     </section>

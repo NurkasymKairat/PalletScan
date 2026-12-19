@@ -68,11 +68,13 @@ def test_detect_with_injected_yolo_model(monkeypatch):
     out = detector.detect(Image.new("RGB", (64, 48)))
     assert model.calls == [((64, 48), 0.5)]
     assert len(out) == 1 and out[0].type == "euro" and out[0].grade == "needs_repair"
-    assert detector.detector_info() == {"detector": "yolo", "model_version": "pallet.pt:abc"}
+    assert detector.detector_info() == {"detector": "yolo", "model_version": "pallet.pt:abc",
+                                        "model_mode": "classified", "class_names": None}
 
 
 def test_falls_back_to_mock_when_weights_missing():
-    assert detector.detector_info() == {"detector": "mock", "model_version": "mock"}
+    assert detector.detector_info() == {"detector": "mock", "model_version": "mock",
+                                        "model_mode": "classified", "class_names": None}
 
 
 def test_falls_back_to_mock_when_ultralytics_missing(monkeypatch, tmp_path):
@@ -155,13 +157,16 @@ def test_corrupt_weights_fall_back_to_mock_once(monkeypatch, tmp_path, caplog):
     for _ in range(3):
         out = detector.detect(Image.new("RGB", (320, 240)))
         assert out  # mock detections, no exception
-    assert detector.detector_info() == {"detector": "mock", "model_version": "mock"}
+    assert detector.detector_info() == {"detector": "mock", "model_version": "mock",
+                                        "model_mode": "classified", "class_names": None}
     assert len(calls) == 1  # not retried (and not logged) on every request
     assert caplog.text.count("Cannot use YOLO weights") == 1
 
 
 def test_unknown_class_names_are_dropped_not_guessed():
-    r = fake_result([[0, 0, 10, 10]], [0.9], [0], names={0: "person"})
+    # A foreign multi-class model: never guess by index (a 1-class model is count-only,
+    # see test_count_only.py).
+    r = fake_result([[0, 0, 10, 10], [0, 20, 10, 30]], [0.9, 0.9], [0, 1], names={0: "person", 1: "car"})
     assert detector.parse_yolo_result(r, 100, 100) == []
 
 

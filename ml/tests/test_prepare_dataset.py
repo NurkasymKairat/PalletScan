@@ -148,15 +148,15 @@ def test_prepare_rejects_invalid_labels(tmp_path):
     bad = next((src / "train" / "labels").iterdir())
     bad.write_text("9 0.5 0.5 0.1 0.1\n")
     with pytest.raises(SystemExit):
-        pdset.prepare(src, tmp_path / "out", log=lambda *_: None)
-    summary = pdset.prepare(src, tmp_path / "out", skip_invalid=True, log=lambda *_: None)
+        pdset.prepare(src, tmp_path / "out", classes="six", log=lambda *_: None)
+    summary = pdset.prepare(src, tmp_path / "out", classes="six", skip_invalid=True, log=lambda *_: None)
     assert sum(summary["images"].values()) == 8
 
 
 def test_prepare_remaps_export_class_order(tmp_path):
     names = list(reversed(pdset.CLASS_NAMES))
     src = _make_export(tmp_path / "rf", n_stacks=3, names=names)
-    summary = pdset.prepare(src, tmp_path / "out", log=lambda *_: None)
+    summary = pdset.prepare(src, tmp_path / "out", classes="six", log=lambda *_: None)
     # export id 0 == 'standard_needs_repair' -> PalletScan id 5
     label = next((tmp_path / "out").rglob("labels/stack00_01*.txt")).read_text().split()
     assert label[0] == "5"

@@ -42,7 +42,7 @@ def test_prepare_zip_with_top_folder_still_remaps_classes(tmp_path):
     names = list(reversed(pdset.CLASS_NAMES))
     src = _make_export(tmp_path / "rf", n_stacks=3, names=names)
     z = _zip_dir(src, tmp_path / "export.zip", prefix="My Pallets.v2i.yolov11/")
-    pdset.prepare(z, tmp_path / "out", log=lambda *_: None)
+    pdset.prepare(z, tmp_path / "out", classes="six", log=lambda *_: None)
     label = next((tmp_path / "out").rglob("labels/stack00_01*.txt")).read_text().split()
     assert label[0] == "5"  # export id 0 == standard_needs_repair
 
@@ -139,12 +139,13 @@ def _synthetic_export(root: Path, n_stacks=6, photos=2):
     return root
 
 
-def test_real_train_and_backend_inference(tmp_path, monkeypatch):
+@pytest.mark.parametrize("classes", ["single", "six"])
+def test_real_train_and_backend_inference(tmp_path, monkeypatch, classes):
     pytest.importorskip("ultralytics")
     pytest.importorskip("pydantic")
     src = _synthetic_export(tmp_path / "rf")
     ds = tmp_path / "ds"
-    pdset.prepare(src, ds, val=0.2, test=0.2, seed=0, log=lambda *_: None)
+    pdset.prepare(src, ds, val=0.2, test=0.2, seed=0, classes=classes, log=lambda *_: None)
     out = tmp_path / "models" / "pallet.pt"
     monkeypatch.chdir(tmp_path)
     # yaml = from scratch: no network needed
@@ -153,7 +154,9 @@ def test_real_train_and_backend_inference(tmp_path, monkeypatch):
                      "--name", "t", "--out", str(out)])
     assert rc == 0 and out.is_file()
     side = json.loads(out.with_suffix(".json").read_text())
-    assert side["classes"] == pdset.CLASS_NAMES and "mAP50" in side["val_metrics"]
+    expected = ["pallet"] if classes == "single" else pdset.CLASS_NAMES
+    assert side["classes"] == expected and "mAP50" in side["val_metrics"]
+    assert side["model_mode"] == ("count_only" if classes == "single" else "classified")
     assert not list(tmp_path.glob("*.pt"))  # nothing dropped into the working directory
 
     backend = Path(__file__).resolve().parents[2] / "backend"
@@ -164,12 +167,17 @@ def test_real_train_and_backend_inference(tmp_path, monkeypatch):
     monkeypatch.setenv("PALLET_CONF", "0.0")
     detector.reset_detector()
     try:
-        assert detector.detector_info()["detector"] == "yolo"
+        info = detector.detector_info()
+        assert info["detector"] == "yolo" and info["class_names"] == expected
+        assert info["model_mode"] == side["model_mode"]
         img = Image.open(next((ds / "train" / "images").iterdir())).convert("RGB")
         dets = detector.detect(img)  # 1 epoch from scratch: only the contract is checked, not quality
         for d in dets:
             assert 0 <= d.box.x1 < d.box.x2 <= img.width and 0 <= d.box.y1 < d.box.y2 <= img.height
-            assert f"{d.type}_{d.grade}" in config.CLASS_NAMES
+            if classes == "single":
+                assert (d.type, d.grade) == ("unknown", "unknown")
+            else:
+                assert f"{d.type}_{d.grade}" in config.CLASS_NAMES
     finally:
         detector.reset_detector()
     shutil.rmtree(tmp_path / "runs", ignore_errors=True)

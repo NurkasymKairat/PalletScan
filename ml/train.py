@@ -2,8 +2,12 @@
 """Fine-tune an Ultralytics YOLO detector on the PalletScan dataset.
 
 After training, the best checkpoint is copied to backend/models/pallet.pt and a
-sidecar backend/models/pallet.json records date, dataset counts, arguments and
-validation metrics.
+sidecar backend/models/pallet.json records date, class mode and names, dataset
+counts, arguments and validation metrics.
+
+The classes come from the prepared dataset (<dataset>/data.yaml written by
+prepare_dataset.py): one class `pallet` (default, count-only model) or the 6
+type x grade classes (`prepare_dataset.py --classes six`).
 
 Examples
 --------
@@ -27,17 +31,26 @@ REPO_DIR = ML_DIR.parent
 if str(ML_DIR) not in sys.path:
     sys.path.insert(0, str(ML_DIR))
 
-from pallet_classes import CLASS_NAMES  # noqa: E402
+from pallet_classes import CLASS_NAMES, MODEL_MODE, mode_of_names  # noqa: E402
 from prepare_dataset import dataset_counts  # noqa: E402
 
 DEFAULT_OUT = REPO_DIR / "backend" / "models" / "pallet.pt"
 
 
-def resolve_data_yaml(data: Path, run_root: Path) -> tuple[Path, Path]:
+def _names_list(names) -> list[str] | None:
+    if isinstance(names, dict):
+        names = [names[k] for k in sorted(names)]
+    return [str(n) for n in names] if names else None
+
+
+def resolve_data_yaml(data: Path, run_root: Path) -> tuple[Path, Path, list[str]]:
     """Write a copy of the data yaml with an absolute dataset path.
 
     Relative `path:` values are resolved against the repository root, then the
-    yaml's own folder. Returns (resolved yaml path, dataset root).
+    yaml's own folder. The class names are taken from the prepared dataset's own
+    data.yaml when it exists (prepare_dataset.py decides the class mode), else from
+    `data`. They must be one class (count-only) or the 6 PalletScan classes.
+    Returns (resolved yaml path, dataset root, class names).
     """
     import yaml
 
@@ -51,16 +64,23 @@ def resolve_data_yaml(data: Path, run_root: Path) -> tuple[Path, Path]:
         else:
             root = REPO_DIR / root
     root = root.resolve()
-    names = cfg.get("names")
-    if isinstance(names, dict):
-        names = [names[k] for k in sorted(names)]
-    if names and list(names) != CLASS_NAMES:
-        raise SystemExit(f"ERROR: class names in {data} ({names}) differ from {CLASS_NAMES}")
-    cfg.update({"path": str(root), "names": dict(enumerate(CLASS_NAMES)), "nc": len(CLASS_NAMES)})
+    names = _names_list(cfg.get("names"))
+    ds_yaml = root / "data.yaml"
+    if ds_yaml.is_file() and ds_yaml.resolve() != data.resolve():
+        ds_names = _names_list((yaml.safe_load(ds_yaml.read_text(encoding="utf-8")) or {}).get("names"))
+        if ds_names and ds_names != names:
+            print(f"Classes from the prepared dataset {ds_yaml}: {ds_names}"
+                  + (f" (overrides {names} in {data.name})" if names else ""))
+            names = ds_names
+    names = names or list(CLASS_NAMES)
+    if mode_of_names(names) is None:
+        raise SystemExit(f"ERROR: class names in {data} ({names}) are neither one class (count-only) "
+                         f"nor the 6 PalletScan classes {CLASS_NAMES}. Run prepare_dataset.py again.")
+    cfg.update({"path": str(root), "names": dict(enumerate(names)), "nc": len(names)})
     run_root.mkdir(parents=True, exist_ok=True)
     out = run_root / "data.resolved.yaml"
-    out.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-    return out, root
+    out.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return out, root, names
 
 
 def resolve_model(model: str) -> str:
@@ -112,10 +132,15 @@ def extract_metrics(results, trainer) -> dict:
     return out
 
 
-def write_sidecar(path: Path, *, args: dict, counts: dict, metrics: dict, best: Path | None, run_dir: Path | None):
+def write_sidecar(path: Path, *, args: dict, counts: dict, metrics: dict, best: Path | None, run_dir: Path | None,
+                  names: list[str] | None = None):
+    names = list(names or CLASS_NAMES)
+    mode = mode_of_names(names) or "six"
     info = {
         "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "classes": CLASS_NAMES,
+        "class_mode": mode,
+        "model_mode": MODEL_MODE[mode],
+        "classes": names,
         "dataset": counts,
         "args": args,
         "val_metrics": metrics,
@@ -152,10 +177,16 @@ def main(argv: list[str] | None = None) -> int:
 
     name = a.name or dt.datetime.now().strftime("pallets-%Y%m%d-%H%M%S")
     project = a.project.resolve()
-    data_yaml, root = resolve_data_yaml(a.data.resolve(), project / "_configs" / name)
-    counts = dataset_counts(root)
+    data_yaml, root, names = resolve_data_yaml(a.data.resolve(), project / "_configs" / name)
+    counts = dataset_counts(root, names)
     if not counts.get("train", {}).get("images"):
         raise SystemExit(f"ERROR: no training images under {root}/train/images. Run prepare_dataset.py first.")
+    bad = {s: c["unknown_class_ids"] for s, c in counts.items() if c.get("unknown_class_ids")}
+    if bad:
+        raise SystemExit(f"ERROR: labels use class ids {bad} but the dataset has {len(names)} class(es) {names}. "
+                         "Run prepare_dataset.py again (default: one class 'pallet').")
+    mode = mode_of_names(names)
+    print(f"Classes: {names} ({'count-only model' if mode == 'single' else 'type x grade model'})")
     print(f"Dataset: {root}")
     for split, c in counts.items():
         print(f"  {split:5s} images={c['images']:4d} boxes={c['boxes']:5d}")
@@ -187,7 +218,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Run saved to {run_dir}")
     print(f"Validation metrics: { {k: v for k, v in metrics.items() if k != 'raw'} }")
 
-    write_sidecar(run_dir / "pallet.json", args=record_args, counts=counts, metrics=metrics, best=best, run_dir=run_dir)
+    write_sidecar(run_dir / "pallet.json", args=record_args, counts=counts, metrics=metrics, best=best, run_dir=run_dir,
+                  names=names)
     if not a.no_copy:
         if not best.exists():
             raise SystemExit(f"ERROR: best checkpoint not found at {best}")

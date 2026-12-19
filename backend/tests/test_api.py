@@ -14,7 +14,8 @@ def client():
 def test_health(client):
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "detector": "mock", "llm_provider": "none"}
+    assert r.json() == {"status": "ok", "detector": "mock", "llm_provider": "none",
+                        "model_mode": "classified"}
 
 
 def test_health_provider_without_key_is_none(client, monkeypatch):
@@ -39,7 +40,8 @@ def test_analyze_with_listing(client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["image"] == {"width": 1280, "height": 960}
-    assert body["meta"] == {"model_version": "mock", "detector": "mock", "llm_provider": "none"}
+    assert body["meta"] == {"model_version": "mock", "detector": "mock", "llm_provider": "none",
+                            "model_mode": "classified"}
     dets = body["detections"]
     assert len(dets) == body["summary"]["total"] > 0
     assert [d["id"] for d in dets] == list(range(1, len(dets) + 1))

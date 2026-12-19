@@ -24,6 +24,11 @@ Two scores are reported:
 The gap between them is the error caused by the detector; what remains in the
 ground-truth row is caused by listing extraction and the price table.
 
+Count-only mode (--count-only, or automatically when the backend model is count-only):
+ground-truth boxes are pallets without type/grade (a one-class label `0` = pallet; the
+classes of 6-class labels are ignored) and are priced at the flat unsorted price, as the
+app prices a count-only model's detections.
+
 Example:
     python ml/eval/eval_pricing.py --data ml/eval/data/lots.jsonl
 """
@@ -45,9 +50,11 @@ TOL = 0.10
 NOMINAL_SIZE = (1000, 1000)  # used for label->box conversion when the photo is not available
 
 
-def gt_detections(label_path: Path, photo: Path | None, factory: Callable[[dict], Any]) -> list[Any]:
+def gt_detections(label_path: Path, photo: Path | None, factory: Callable[[dict], Any],
+                  count_only: bool = False) -> list[Any]:
     w, h = image_size(photo) if photo is not None and photo.exists() else NOMINAL_SIZE
-    return [factory(item_to_detection_dict(it, i)) for i, it in enumerate(read_yolo_labels(label_path, w, h))]
+    return [factory(item_to_detection_dict(it, i, count_only))
+            for i, it in enumerate(read_yolo_labels(label_path, w, h))]
 
 
 def _as_list(value: Any) -> list:
@@ -78,7 +85,8 @@ def _suggested(result: Any) -> float | None:
 
 def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_listing: Callable,
         price_lot: Callable, detection_factory: Callable[[dict], Any] = lambda d: d, tol: float = TOL,
-        dedup: Callable[[list[Any]], list[int | None]] | None = None, log=print) -> dict:
+        dedup: Callable[[list[Any]], list[int | None]] | None = None, log=print,
+        count_only: bool = False) -> dict:
     per_lot, vision_pairs, gt_pairs = [], [], []
     for row in rows:
         lot_id = row.get("id")
@@ -127,7 +135,8 @@ def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_li
                 for i, lab in enumerate(labels):
                     if i < len(duplicates) and duplicates[i] is not None:
                         continue
-                    dets += gt_detections(lab, photos[i] if i < len(photos) else None, detection_factory)
+                    dets += gt_detections(lab, photos[i] if i < len(photos) else None, detection_factory,
+                                          count_only)
                 res = price_lot(dets, listing)
                 rec.update(gt_count=len(dets), gt_price=_suggested(res))
             except Exception as e:
@@ -137,7 +146,7 @@ def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_li
             rec["gt_rel_error"] = relative_error(rec["gt_price"], expert)
             rec["gt_within"] = rec["gt_price"] is not None and within_pct(rec["gt_price"], expert, tol)
         per_lot.append(rec)
-    return {"n_lots": len(rows), "tolerance": tol,
+    return {"n_lots": len(rows), "tolerance": tol, "mode": "count_only" if count_only else "classified",
             "vision": price_metrics(vision_pairs, tol), "ground_truth_labels": price_metrics(gt_pairs, tol),
             "per_lot": per_lot}
 
@@ -147,6 +156,8 @@ def to_markdown(m: dict, title: str = "Pricing") -> str:
     out = [f"### {title}", ""]
     if m.get("data"):
         out += [f"Data: `{m['data']}`, lots: {m['n_lots']}", ""]
+    if m.get("mode") == "count_only":
+        out += ["Mode: **count-only** - every pallet (detected or labelled) is priced at the flat unsorted price.", ""]
     rows = []
     for label, k in (("Photo -> detector -> price", "vision"), ("Ground-truth labels -> price", "ground_truth_labels")):
         s = m[k]
@@ -176,16 +187,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-vision", action="store_true", help="only price from ground-truth labels (no detector)")
     ap.add_argument("--allow-mock", action="store_true", help="score the backend even if it runs the MOCK detector")
     ap.add_argument("--tolerance", type=float, default=TOL)
+    ap.add_argument("--count-only", action="store_true",
+                    help="price label boxes as unsorted pallets (auto when the backend model is count-only)")
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     a = ap.parse_args(argv)
     data = (a.data or default_data_path()).resolve()
     from eval.common import (backend_detect, backend_detection_factory, backend_extract_listing,
-                             backend_price_lot)
+                             backend_model_mode, backend_price_lot)
 
-    metrics = run(read_jsonl(data), data.parent,
-                  detect=None if a.no_vision else backend_detect(a.allow_mock),
+    detect = None if a.no_vision else backend_detect(a.allow_mock)
+    count_only = a.count_only or backend_model_mode() == "count_only"
+    metrics = run(read_jsonl(data), data.parent, detect=detect,
                   extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
-                  detection_factory=backend_detection_factory(), tol=a.tolerance, dedup=backend_dedup())
+                  detection_factory=backend_detection_factory(), tol=a.tolerance, dedup=backend_dedup(),
+                  count_only=count_only)
     metrics["data"] = str(data)
     md = to_markdown(metrics)
     write_outputs(metrics, md, a.out_dir / "pricing.json", a.out_dir / "pricing.md")

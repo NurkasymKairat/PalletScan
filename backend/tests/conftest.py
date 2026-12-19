@@ -17,7 +17,7 @@ from app.schemas import Box, Detection  # noqa: E402
 def offline_env(monkeypatch, tmp_path):
     """Every test runs offline: no LLM keys, no YOLO weights."""
     for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LLM_PROVIDER", "PALLET_CONF", "PALLET_PRICES_PATH",
-                "MAX_UPLOAD_MB", "MAX_TOTAL_UPLOAD_MB", "LLM_COOLDOWN", "LLM_MAX_STEPS", "LLM_TIMEOUT", "LLM_MAX_RETRIES"):
+                "MAX_UPLOAD_MB", "PALLET_MOCK_MODE", "MAX_TOTAL_UPLOAD_MB", "LLM_COOLDOWN", "LLM_MAX_STEPS", "LLM_TIMEOUT", "LLM_MAX_RETRIES"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("PALLET_MODEL_PATH", str(tmp_path / "missing.pt"))
     detector.reset_detector()

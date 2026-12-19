@@ -45,6 +45,19 @@ export interface GradeStyle {
   dotColor: string;
 }
 
+/**
+ * Pallets without a grade (count-only model, or `unknown` in a classified response): one
+ * neutral colour that stays visible on wood, concrete and sky, with a dark label badge.
+ */
+export const NEUTRAL_STYLE: GradeStyle = {
+  label: 'Unknown',
+  borderColor: '#22d3ee',
+  fillColor: 'rgba(34, 211, 238, 0.08)',
+  badgeBg: 'bg-slate-900',
+  badgeText: 'text-white',
+  dotColor: 'bg-cyan-400',
+};
+
 export const GRADE_STYLES: Record<PalletGrade, GradeStyle> = {
   grade_1: {
     label: 'Grade 1',
@@ -70,14 +83,34 @@ export const GRADE_STYLES: Record<PalletGrade, GradeStyle> = {
     badgeText: 'text-white',
     dotColor: 'bg-rose-500',
   },
+  unknown: NEUTRAL_STYLE,
 };
 
-export function formatTypeLabel(type: PalletType): string {
-  return type === 'euro' ? 'Euro (EUR/EPAL)' : 'Standard';
+/** Style of a grade; values this client does not know get the neutral style. */
+export function gradeStyle(grade: PalletGrade | string | null | undefined): GradeStyle {
+  return (grade && Object.prototype.hasOwnProperty.call(GRADE_STYLES, grade)
+    ? GRADE_STYLES[grade as PalletGrade]
+    : NEUTRAL_STYLE);
 }
 
-export function formatGradeLabel(grade: PalletGrade): string {
-  return GRADE_STYLES[grade].label;
+export function formatTypeLabel(type: PalletType | string | null | undefined): string {
+  if (type === 'euro') return 'Euro (EUR/EPAL)';
+  if (type === 'standard') return 'Standard';
+  return 'Unknown';
+}
+
+/** Short type text for box labels. */
+export function shortTypeLabel(type: PalletType | string | null | undefined): string {
+  return type === 'euro' || type === 'standard' ? type : 'unknown';
+}
+
+export function formatGradeLabel(grade: PalletGrade | string | null | undefined): string {
+  return gradeStyle(grade).label;
+}
+
+/** A summary row of pallets with neither type nor grade (the only row in count-only mode). */
+export function isUnsortedClass(row: { type: string; grade: string }): boolean {
+  return row.type === 'unknown' && row.grade === 'unknown';
 }
 
 export function formatMoney(amount: number | null | undefined, currency?: string | null): string {

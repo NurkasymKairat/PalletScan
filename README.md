@@ -1,12 +1,12 @@
 # PalletScan
 
-AI valuation of used-pallet lots from photos. A trader uploads a side-view photo of a pallet stack and pastes the listing text; PalletScan counts the pallets, classifies each one by type (euro / standard) and grade (grade 1 / grade 2 / needs repair), and suggests a purchase price.
+AI valuation of used-pallet lots from photos. A trader uploads photos of pallet stacks and pastes the listing text; PalletScan counts the pallets in the front row of stacks and suggests a purchase price. Classification by type (euro / standard) and grade (grade 1 / grade 2 / needs repair) is a later phase; the code path for it exists.
 
 Group: Nurkassym Kairat, Tulen Nursayat — CSS4007-ENG-7.
 
 ## How it works
 
-1. **Vision model** — an Ultralytics YOLO detector fine-tuned on our own photos (6 classes: type x grade).
+1. **Vision model** — an Ultralytics YOLO detector fine-tuned on our own photos. The first model only **counts** pallets (one class `pallet`): every pallet is reported as type/grade `unknown` and the lot is priced at a flat price per unsorted pallet (`unsorted_price` in `backend/data/prices.yaml`). The 6-class type x grade model is still supported (`prepare_dataset.py --classes six`).
 2. **LLM agent with tool use** — extracts claimed quantity, city and seller price from the listing text and calls a pricing tool.
 3. **Pricing tool** — a deterministic Python function over `backend/data/prices.yaml`. The LLM never produces numbers itself.
 4. **Web app** — the photo with detection boxes, a per-class breakdown, the suggested price and a verdict on the seller's price.
@@ -96,13 +96,15 @@ python ml/eval/run_all.py                    # = make eval
 
 Not measured yet: the model has not been trained and the test set is not labelled. The table is filled from `ml/eval/results/report.md` after the first training run; mock-detector output is never reported.
 
-| Detector | Test photos | Count MAE | Exact count | Box recall | Type acc. | Grade acc. | Lots within ±10% |
+| Detector | Test photos | Count MAE | Exact count | Within ±1 | Box recall | Count MAE vs trader counts | Lots within ±10% |
 |---|---|---|---|---|---|---|---|
 | YOLO (fine-tuned) | – | – | – | – | – | – | – |
 | Zero-shot vision LLM | – | – | – | – | – | – | – |
 
 ## Known limitations
 
+- The first model only counts: type and grade are `unknown`, and the price uses one flat price per pallet, so the type/grade mix of the lot is not taken into account.
+- Only the front row of stacks is counted. Stacks behind it are not labelled, so YOLO treats them as background and photos with a visible back row are less reliable; shoot with no back row in frame where possible.
 - Counts from several photos are summed. Copies of the same photo are detected, but the same stack photographed from another angle is not; the user must switch such photos off or the pallets are counted twice.
 - Grade is a visible-condition grade: a side view of a stack does not show inner deck boards, middle and back blocks, nails or mould.
 - No trained weights yet: the app runs on the mock detector until `backend/models/pallet.pt` exists.

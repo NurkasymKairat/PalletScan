@@ -1,5 +1,7 @@
 import type {
   AnalyzeResponse,
+  Meta,
+  ModelMode,
   PhotoResult,
   RepriceRequest,
   RepriceResponse,
@@ -95,15 +97,21 @@ function invalidFormat(): ApiClientError {
   );
 }
 
+export type NormalizedAnalyzeResponse = AnalyzeResponse & {
+  photos: PhotoResult[];
+  meta: Meta & { model_mode: ModelMode };
+};
+
 /**
  * Analyze a lot of 1..10 photos. The response always has `photos`: an older backend that only
- * returns top-level `image`/`detections` is mapped to a single photo.
+ * returns top-level `image`/`detections` is mapped to a single photo. `meta.model_mode` is
+ * always set (inferred when the backend does not send it).
  */
 export async function analyzeLot(
   photos: File[],
   listingText: string,
   signal?: AbortSignal,
-): Promise<AnalyzeResponse & { photos: PhotoResult[] }> {
+): Promise<NormalizedAnalyzeResponse> {
   const baseUrl = getApiBaseUrl();
   const formData = new FormData();
   for (const photo of photos) {
@@ -123,7 +131,30 @@ export async function analyzeLot(
   if (!isAnalyzeResponse(data)) {
     throw invalidFormat();
   }
-  return { ...data, photos: normalizePhotos(data, photos[0]?.name ?? 'photo') };
+  const normalized = normalizePhotos(data, photos[0]?.name ?? 'photo');
+  return {
+    ...data,
+    photos: normalized,
+    meta: { ...data.meta, model_mode: resolveModelMode(data.meta, normalized) },
+  };
+}
+
+/**
+ * `meta.model_mode` when the backend sends a known value. Otherwise (older backend, or a value
+ * this client does not know) it is inferred: `count_only` when there is at least one detection
+ * and every detection has `type` and `grade` "unknown", else `classified`.
+ */
+export function resolveModelMode(
+  meta: Partial<Meta> | null | undefined,
+  photos: Pick<PhotoResult, 'detections'>[],
+): ModelMode {
+  const mode = meta?.model_mode;
+  if (mode === 'count_only' || mode === 'classified') return mode;
+  const detections = photos.flatMap((p) => p.detections);
+  return detections.length > 0 &&
+    detections.every((d) => d.type === 'unknown' && d.grade === 'unknown')
+    ? 'count_only'
+    : 'classified';
 }
 
 /** Recompute summary/pricing/explanation for the given included photos, without re-uploading. */

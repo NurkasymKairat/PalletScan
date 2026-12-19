@@ -75,3 +75,12 @@ Log of technical and tooling decisions. Newest at the bottom.
 - The Ultralytics version is pinned (8.4.247), because NMS defaults changed between versions.
 - Planned comparison after the first real training run, one change at a time: baseline `imgsz=640`, `imgsz=960`, `single_cls=True`, `yolo11s`. If the one-class run counts clearly better, switch to detector + crop classifier (see entry 1).
 - Grades are reported as visible-condition grades, not EPAL quality classes.
+
+## 14. First model counts only
+- The first real photos (oblique views of several mixed stacks) showed that type and grade are hard to see from typical angles; EPAL stamps are legible only at close range. The first model therefore has ONE class `pallet` and only counts. Classification comes later, possibly as a separate crop classifier on the detected boxes. The 6-class path keeps working (`prepare_dataset.py --classes six`). This narrows the proposal's "type and grade" for the first model; it is a deliberate change, not an omission.
+- The backend detects the mode from the weights: the 6 class names -> `classified`; exactly one class -> `count_only`; other multi-class weights (for example COCO) are rejected. `meta.model_mode` and `/api/health` report it.
+- Count-only lots are priced at a flat `unsorted_price` per pallet (placeholder until the expert sets it; mixed lots are traded this way). Without it a count-only server refuses to start.
+- Counting rule, from the group member who trades pallets: count the FRONT ROW of stacks only; stacks behind are not labelled and not counted. A half-height front stack counts with its real number. Prefer framing without a back row; if unavoidable, leave it unlabelled consistently. Long receding rows of stacks stay out of the first dataset.
+- Optional `counts.csv` (photo,count) holds the trader's on-site counts. It is a labelling check in `prepare_dataset.py` and a second ground truth in the evaluation, also for photos not labelled yet.
+- Counting metrics are reported per stack size (<=10, 11-20, >20 pallets per photo).
+- Frontend: in count-only mode the count is the main result, boxes are one neutral colour and numbered 1..N per photo (stack by stack, top to bottom) so the count can be checked by eye; number labels stay on by default up to 120 pallets.

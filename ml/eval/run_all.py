@@ -8,6 +8,11 @@ Examples
 --------
     python ml/eval/run_all.py
     python ml/eval/run_all.py --det-source predictions llm_baseline.json --also-yolo
+    python ml/eval/run_all.py --count-only        # force count-only scoring
+
+Count-only scoring is chosen automatically when the backend model is count-only or the
+test split's dataset has one class; <test-dir>/../counts.csv (trader counts) is used
+automatically when present.
 """
 from __future__ import annotations
 
@@ -21,7 +26,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from eval import eval_detection, eval_listings, eval_pricing  # noqa: E402
-from eval.common import BACKEND_DIR, DEFAULT_TEST_DIR, RESULTS_DIR, read_jsonl, write_outputs  # noqa: E402
+from eval.common import (BACKEND_DIR, DEFAULT_TEST_DIR, RESULTS_DIR, dataset_label_mode,  # noqa: E402
+                         load_trader_counts, read_jsonl, write_outputs)
 
 
 def _stage(name: str, fn, sections: list[str], summary: dict):
@@ -52,9 +58,10 @@ def model_info() -> str:
     info = json.loads(side.read_text(encoding="utf-8"))
     vm = {k: v for k, v in (info.get("val_metrics") or {}).items() if k != "raw"}
     args = info.get("args", {})
+    mode = info.get("model_mode") or "classified"
     return (f"Model: `{args.get('model', '?')}` fine-tuned {info.get('created', '?')}, "
-            f"{args.get('epochs', '?')} epochs, imgsz {args.get('imgsz', '?')}; "
-            f"val metrics {vm}")
+            f"{args.get('epochs', '?')} epochs, imgsz {args.get('imgsz', '?')}, "
+            f"{mode} ({', '.join(info.get('classes') or [])}); val metrics {vm}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,11 +74,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lots", type=Path, default=None)
     ap.add_argument("--no-vision", action="store_true", help="pricing eval from ground-truth labels only")
     ap.add_argument("--allow-mock", action="store_true", help="score the backend even with the MOCK detector")
+    ap.add_argument("--count-only", action="store_true",
+                    help="count-only scoring (auto when the model is count-only or the dataset has one class)")
+    ap.add_argument("--counts", type=Path, default=None,
+                    help="trader counts CSV 'photo,count' (default: <test-dir>/../counts.csv if present)")
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     a = ap.parse_args(argv)
     out_dir: Path = a.out_dir
     sections: list[str] = []
     summary: dict = {}
+
+    from eval.common import backend_model_mode
+
+    model_mode = backend_model_mode()
+    count_only = a.count_only or model_mode == "count_only" or dataset_label_mode(a.test_dir) == "single"
+    counts_path = a.counts or eval_detection.default_counts_path(a.test_dir)
+    counts = None
+    if a.counts or counts_path.is_file():
+        try:
+            counts = load_trader_counts(counts_path)
+            print(f"Trader counts: {counts_path} ({len(counts)} photos)", file=sys.stderr)
+        except SystemExit as e:
+            print(f"[Detection] trader counts not used: {e}", file=sys.stderr)
 
     # ---- detection
     sources = [a.det_source]
@@ -88,8 +112,11 @@ def main(argv: list[str] | None = None) -> int:
                 label = f"predictions:{Path(src[1]).name}"
             else:
                 raise SystemExit(f"bad --det-source {src}")
-            m = eval_detection.run(a.test_dir, predict)
+            m = eval_detection.run(a.test_dir, predict, count_only=True if a.count_only else None,
+                                   model_mode=model_mode if src[0] == "yolo" else None, counts=counts)
             m["source"] = label
+            if counts is not None:
+                m["counts_file"] = str(counts_path)
             if cov is not None:
                 m["coverage"] = cov
             md = eval_detection.to_markdown(m, f"Detection ({label})")
@@ -125,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         m = eval_pricing.run(read_jsonl(data), data.parent, detect=detect,
                              extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
                              detection_factory=backend_detection_factory(),
-                             dedup=eval_pricing.backend_dedup())
+                             dedup=eval_pricing.backend_dedup(), count_only=count_only)
         m["data"] = str(data)
         title = "Pricing" + (" (SYNTHETIC example data)" if "example" in data.name else "")
         md = eval_pricing.to_markdown(m, title)

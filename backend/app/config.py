@@ -23,6 +23,19 @@ CLASS_NAMES: list[str] = [
 PALLET_TYPES = ("euro", "standard")
 PALLET_GRADES = ("grade_1", "grade_2", "needs_repair")
 
+# A count-only (single-class) model does not see type or grade: every detection is
+# reported as type "unknown", grade "unknown" and priced at the flat unsorted price.
+UNKNOWN = "unknown"
+MODEL_MODES = ("count_only", "classified")
+# Names a single-class pallet model is expected to have (compared after lower-casing and
+# turning "-"/"_" into spaces). "item" is what Ultralytics names the class when training
+# with single_cls=True. A single class with any other name is still accepted, with a
+# logged warning (it is still a one-class model trained by the team).
+COUNT_ONLY_CLASS_NAMES = frozenset({
+    "pallet", "pallets", "wooden pallet", "wooden pallets", "wood pallet", "item",
+    "паллет", "паллета", "паллеты", "палет", "палета", "палеты", "поддон", "поддоны",
+})
+
 # LLM defaults (overridable via env).
 DEFAULT_LLM_PROVIDER = "openai"
 DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
@@ -47,6 +60,13 @@ def _resolve(path: str) -> Path:
 
 def model_path() -> Path:
     return _resolve(_env("PALLET_MODEL_PATH", "models/pallet.pt"))
+
+
+def mock_mode() -> str:
+    """Mode of the MOCK detector: "classified" (random classes, default) or "count_only"
+    (PALLET_MOCK_MODE=count_only: every detection unknown/unknown, for frontend testing)."""
+    value = _env("PALLET_MOCK_MODE", "classified").strip().lower().replace("-", "_")
+    return "count_only" if value == "count_only" else "classified"
 
 
 def conf_threshold() -> float:

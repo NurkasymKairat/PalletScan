@@ -3,6 +3,10 @@
 Uses fine-tuned Ultralytics YOLO weights from PALLET_MODEL_PATH. When the weights
 file or the `ultralytics` package is unavailable, a deterministic MOCK detector is
 used instead (meta.detector == "mock") so the app runs end to end before training.
+
+Two kinds of weights are accepted:
+  classified  the 6 PalletScan classes (type x grade), mapped by name;
+  count_only  a single-class pallet model: every detection is type/grade "unknown".
 """
 
 from __future__ import annotations
@@ -21,7 +25,8 @@ log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _predict_lock = threading.Lock()
-_state: dict[str, Any] = {"resolved": False, "model": None, "version": "mock"}
+_state: dict[str, Any] = {"resolved": False, "model": None, "version": "mock",
+                          "mode": "classified", "class_names": None}
 
 
 def class_to_type_grade(class_id: int) -> tuple[str, str]:
@@ -51,23 +56,56 @@ def _model_names(model: Any) -> dict:
     return names if isinstance(names, dict) else {}
 
 
-def check_model(model: Any) -> None:
+def _normal_name(name: Any) -> str:
+    return " ".join(str(name).strip().lower().replace("_", " ").replace("-", " ").split())
+
+
+def names_mode(names: Any) -> str:
+    """'classified' or 'count_only' for a model's class names; ValueError for foreign models.
+
+    * no names: trust the index order (classified, as before);
+    * any PalletScan class name: classified (mapped by name);
+    * exactly one class with any other name: count_only (a one-class pallet model);
+    * anything else (stock COCO weights, other multi-class models): rejected.
+    """
+    if isinstance(names, (list, tuple)):
+        names = dict(enumerate(names))
+    if not isinstance(names, dict) or not names:
+        return "classified"
+    values = [str(n) for n in names.values()]
+    if any(n in config.CLASS_NAMES for n in values):
+        return "classified"
+    if len(values) == 1:
+        return "count_only"
+    shown = values[:6]
+    raise ValueError(
+        f"weights have classes {shown}{' ...' if len(values) > 6 else ''}, none of which is a "
+        f"PalletScan class {config.CLASS_NAMES}, and it is not a single-class pallet model; "
+        "train them with ml/train.py"
+    )
+
+
+def check_model(model: Any) -> str:
     """Reject weights that cannot be the PalletScan detector (raises ValueError).
 
-    Catches the realistic mistakes: a classification/segmentation checkpoint, or
-    stock COCO weights (``yolo11n.pt``) copied to models/pallet.pt, whose class 0
-    "person" would otherwise be reported as euro_grade_1.
+    Returns the model mode ("classified" or "count_only"). Catches the realistic
+    mistakes: a classification/segmentation checkpoint, or stock COCO weights
+    (``yolo11n.pt``) copied to models/pallet.pt, whose class 0 "person" would otherwise
+    be reported as a pallet.
     """
     task = getattr(model, "task", "detect")
     if task != "detect":
         raise ValueError(f"weights are a {task!r} model, expected a 'detect' model")
     names = _model_names(model)
-    if names and not any(n in config.CLASS_NAMES for n in names.values()):
-        shown = list(names.values())[:6]
-        raise ValueError(
-            f"weights have classes {shown}{' ...' if len(names) > 6 else ''}, none of which is a "
-            f"PalletScan class {config.CLASS_NAMES}; train them with ml/train.py"
-        )
+    mode = names_mode(names)
+    if mode == "count_only":
+        name = str(next(iter(names.values())))
+        if _normal_name(name) not in config.COUNT_ONLY_CLASS_NAMES:
+            log.warning(
+                "Single-class weights with class name %r (expected e.g. 'pallet'); using them as a "
+                "count-only pallet model. Check that these are the team's pallet weights.", name,
+            )
+    return mode
 
 
 def _resolve() -> None:
@@ -84,9 +122,10 @@ def _resolve() -> None:
         else:
             try:
                 model = _load_yolo(path)
-                check_model(model)
+                mode = check_model(model)
                 version = _file_version(path)
-                log.info("Loaded YOLO weights %s", version)
+                log.info("Loaded YOLO weights %s (%s, classes %s)", version, mode,
+                         list(_model_names(model).values()))
             except ImportError as e:
                 log.error(
                     "Weights found at %s but ultralytics cannot be imported (%s); using MOCK detector. "
@@ -102,25 +141,44 @@ def _resolve() -> None:
                     path, type(e).__name__, e,
                 )
                 model, version = None, "mock"
-        _state.update(resolved=True, model=model, version=version)
+        _state.update(resolved=True, model=model, version=version, **_mode_state(model))
+
+
+def _mode_state(model: Any) -> dict:
+    if model is None:
+        return {"mode": "classified", "class_names": None}
+    names = _model_names(model)
+    try:
+        mode = names_mode(names)
+    except ValueError:
+        mode = "classified"
+    return {"mode": mode, "class_names": [str(n) for n in names.values()] or None}
 
 
 def reset_detector() -> None:
     """Forget the loaded model (used by tests or after replacing weights)."""
     with _lock:
-        _state.update(resolved=False, model=None, version="mock")
+        _state.update(resolved=False, model=None, version="mock", mode="classified", class_names=None)
 
 
 def set_model(model: Any, version: str = "custom") -> None:
     """Inject a YOLO-like model object (tests / notebooks)."""
     with _lock:
-        _state.update(resolved=True, model=model, version=version)
+        _state.update(resolved=True, model=model, version=version, **_mode_state(model))
 
 
 def detector_info() -> dict:
+    """detector (yolo|mock), model_version, model_mode (count_only|classified), class_names.
+
+    class_names are the loaded model's class names (e.g. ["pallet"] or the 6 classes);
+    None for the mock detector. The mock reports "classified" unless PALLET_MOCK_MODE=count_only.
+    """
     _resolve()
-    kind = "yolo" if _state["model"] is not None else "mock"
-    return {"detector": kind, "model_version": _state["version"] if kind == "yolo" else "mock"}
+    if _state["model"] is None:
+        return {"detector": "mock", "model_version": "mock", "model_mode": config.mock_mode(),
+                "class_names": None}
+    return {"detector": "yolo", "model_version": _state["version"], "model_mode": _state["mode"],
+            "class_names": _state["class_names"]}
 
 
 def _to_list(x: Any) -> list:
@@ -136,15 +194,25 @@ def _to_list(x: Any) -> list:
     return list(x)
 
 
-def _class_index_map(names: Any) -> dict[int, int]:
-    """Map model class ids to contract class ids, by name when the model provides names."""
+_UNKNOWN_PAIR = (config.UNKNOWN, config.UNKNOWN)
+
+
+def _class_index_map(names: Any) -> dict[int, tuple[str, str]]:
+    """Map model class ids to (type, grade), by name when the model provides names."""
     if isinstance(names, (list, tuple)):
         names = dict(enumerate(names))
     if not isinstance(names, dict) or not names:  # no names -> trust the index order
-        return {i: i for i in range(len(config.CLASS_NAMES))}
+        return {i: class_to_type_grade(i) for i in range(len(config.CLASS_NAMES))}
+    try:
+        mode = names_mode(names)
+    except ValueError:
+        return {}  # foreign multi-class model: nothing is a pallet
+    if mode == "count_only":  # one-class pallet model: count only
+        return {int(idx): _UNKNOWN_PAIR for idx in names}
     # Names present: map by name only. Classes that are not PalletScan classes are
     # dropped (never guess by index: COCO class 0 "person" is not euro_grade_1).
-    return {int(idx): config.CLASS_NAMES.index(name) for idx, name in names.items() if name in config.CLASS_NAMES}
+    return {int(idx): class_to_type_grade(config.CLASS_NAMES.index(name))
+            for idx, name in names.items() if name in config.CLASS_NAMES}
 
 
 def sort_and_number(detections: list[Detection]) -> list[Detection]:
@@ -171,15 +239,15 @@ def parse_yolo_result(result: Any, width: int, height: int, conf: float = 0.0) -
         c = float(c)
         if c < conf:
             continue
-        cid = cmap.get(int(k))
-        if cid is None:
+        pair = cmap.get(int(k))
+        if pair is None:
             continue
         x1, y1, x2, y2 = (float(v) for v in coords)
         x1, x2 = max(0.0, min(x1, width)), max(0.0, min(x2, width))
         y1, y2 = max(0.0, min(y1, height)), max(0.0, min(y2, height))
         if x2 <= x1 or y2 <= y1:
             continue
-        ptype, grade = class_to_type_grade(cid)
+        ptype, grade = pair
         out.append(
             Detection(
                 id=0,
@@ -193,7 +261,11 @@ def parse_yolo_result(result: Any, width: int, height: int, conf: float = 0.0) -
 
 
 def _mock_detect(image: Image.Image) -> list[Detection]:
-    """MOCK: deterministic, plausible side-view stacks derived from the image content."""
+    """MOCK: deterministic, plausible side-view stacks derived from the image content.
+
+    PALLET_MOCK_MODE=count_only: same boxes, every detection unknown/unknown.
+    """
+    count_only = config.mock_mode() == "count_only"
     w, h = image.size
     thumb = image.convert("L").resize((32, 32))
     digest = hashlib.sha256(thumb.tobytes() + f"{w}x{h}".encode()).digest()
@@ -212,7 +284,7 @@ def _mock_detect(image: Image.Image) -> list[Detection]:
             b = digest[(4 + s * 13 + i) % len(digest)]
             y2 = bottom - i * pallet_h
             cid = b % len(config.CLASS_NAMES)
-            ptype, grade = class_to_type_grade(cid)
+            ptype, grade = _UNKNOWN_PAIR if count_only else class_to_type_grade(cid)
             out.append(
                 Detection(
                     id=0,

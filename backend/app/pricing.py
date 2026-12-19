@@ -60,6 +60,16 @@ def _validate_table(raw: Any, source: str = "price table") -> dict:
                 raise PriceTableError(f"{source}: price for {ptype}/{grade} is implausibly large")
             clean[ptype][grade] = int(round(value))
 
+    # Flat price per unsorted pallet, used for detections of a count-only model
+    # (type/grade "unknown"). Optional here: a missing value is an error only when such a
+    # detection has to be priced (and at startup when the loaded model is count-only).
+    unsorted = raw.get("unsorted_price")
+    if unsorted is not None:
+        value = _number(unsorted, "unsorted_price", minimum=0)
+        if value > 1e9:
+            raise PriceTableError(f"{source}: unsorted_price is implausibly large")
+        unsorted = int(round(value))
+
     user = raw.get("settings")
     if user is None:
         user = {}
@@ -98,7 +108,7 @@ def _validate_table(raw: Any, source: str = "price table") -> dict:
         settings["exchange_rates"][str(code).upper()] = _number(
             rate, f"settings.exchange_rates.{code}", minimum=1e-9
         )
-    return {"currency": currency, "prices": clean, "settings": settings}
+    return {"currency": currency, "prices": clean, "unsorted_price": unsorted, "settings": settings}
 
 
 @lru_cache(maxsize=8)
@@ -126,7 +136,23 @@ def load_price_table(path: str | None = None) -> dict:
     return _load_cached(str(p), mtime)
 
 
+MISSING_UNSORTED_PRICE = (
+    "price table has no 'unsorted_price' (flat price per unsorted pallet), which is needed because "
+    "the detector only counts pallets (type and grade unknown); add 'unsorted_price: <KZT>' to prices.yaml"
+)
+
+
+def unsorted_price(table: dict) -> int:
+    """Flat price per pallet of unknown type/grade; PriceTableError when it is not set."""
+    value = table.get("unsorted_price")
+    if value is None:
+        raise PriceTableError(MISSING_UNSORTED_PRICE)
+    return int(value)
+
+
 def _unit_price(table: dict, ptype: str, grade: str) -> int:
+    if ptype == config.UNKNOWN and grade == config.UNKNOWN:
+        return unsorted_price(table)
     try:
         return int(table["prices"][ptype][grade])
     except (KeyError, TypeError):
@@ -138,16 +164,17 @@ def summarize(detections: list[Detection], price_table: dict | None = None) -> S
     table = price_table if price_table is not None else load_price_table()
     counts = Counter((d.type, d.grade) for d in detections)
     by_class: list[ClassSummary] = []
-    # Stable order: the YOLO class order.
-    for ptype in config.PALLET_TYPES:
-        for grade in config.PALLET_GRADES:
-            n = counts.get((ptype, grade), 0)
-            if n == 0:
-                continue
-            unit = _unit_price(table, ptype, grade)
-            by_class.append(
-                ClassSummary(type=ptype, grade=grade, count=n, unit_price=unit, subtotal=n * unit)
-            )
+    # Stable order: the YOLO class order, then unsorted pallets (count-only model).
+    keys = [(t, g) for t in config.PALLET_TYPES for g in config.PALLET_GRADES]
+    keys.append((config.UNKNOWN, config.UNKNOWN))
+    for ptype, grade in keys:
+        n = counts.get((ptype, grade), 0)
+        if n == 0:
+            continue
+        unit = _unit_price(table, ptype, grade)
+        by_class.append(
+            ClassSummary(type=ptype, grade=grade, count=n, unit_price=unit, subtotal=n * unit)
+        )
     return Summary(total=sum(c.count for c in by_class), by_class=by_class)
 
 
@@ -215,6 +242,14 @@ def price_lot(
     where = where_detected(n_photos)
     photos_word = "photo" if n_photos == 1 else "photos"
 
+    unsorted = sum(c.count for c in summary.by_class if c.type == config.UNKNOWN)
+    if unsorted:
+        notes.append(
+            "The model only counts pallets; it does not recognise type or grade. The price assumes "
+            f"the flat price for unsorted pallets, {_fmt(unsorted_price(table))} {currency} per pallet"
+            + (f" (applied to {unsorted} of {detected} pallets)." if unsorted != detected else ".")
+        )
+
     if n_photos == 0:
         notes.append("No photos are included; cannot suggest a price.")
     elif detected == 0:
@@ -237,8 +272,8 @@ def price_lot(
             )
             if diff > 0 and avg is not None:
                 notes.append(
-                    f"Extrapolated price for the claimed {claimed} pallets using the detected "
-                    f"class mix: {_fmt(avg * claimed)} {currency} (avg {_fmt(avg)} {currency}/pallet)."
+                    f"Extrapolated price for the claimed {claimed} pallets using the "
+                    f"{'flat unsorted price' if unsorted == detected else 'detected class mix'}: {_fmt(avg * claimed)} {currency} (avg {_fmt(avg)} {currency}/pallet)."
                 )
 
     # ---- seller price: validate and bring to the table currency
@@ -282,7 +317,8 @@ def price_lot(
             would = _verdict(round(pct, 1), settings)
             notes.append(
                 f"Per pallet the seller asks {_fmt(per)} {currency} ({_fmt(seller)} / {claimed}) vs "
-                f"{_fmt(avg)} {currency} for the detected mix: {pct:+.1f}% "
+                f"{_fmt(avg)} {currency} for the "
+                f"{'unsorted pallets' if unsorted == detected else 'detected mix'}: {pct:+.1f}% "
                 f"(would be '{VERDICT_LABEL[would]}' if the {photos_word} "
                 f"{'is' if n_photos == 1 else 'are'} representative)."
             )

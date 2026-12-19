@@ -1,7 +1,14 @@
 /** Strict TypeScript types matching docs/API.md and backend/app/schemas.py. */
 
-export type PalletType = 'euro' | 'standard';
-export type PalletGrade = 'grade_1' | 'grade_2' | 'needs_repair';
+/** `unknown` when the model does not determine it (always so in count-only mode). */
+export type PalletType = 'euro' | 'standard' | 'unknown';
+/** `unknown` when the model does not determine it (always so in count-only mode). */
+export type PalletGrade = 'grade_1' | 'grade_2' | 'needs_repair' | 'unknown';
+/**
+ * `count_only`: the model only counts pallets (every detection is unknown/unknown and pricing
+ * uses one flat per-pallet price); `classified`: type and grade per pallet.
+ */
+export type ModelMode = 'count_only' | 'classified';
 export type Verdict = 'good_deal' | 'fair' | 'overpriced' | 'unknown';
 export type DetectorKind = 'yolo' | 'mock';
 export type LlmProvider = 'openai' | 'anthropic' | 'none';
@@ -61,6 +68,11 @@ export interface Meta {
   model_version: string;
   detector: DetectorKind;
   llm_provider: LlmProvider;
+  /**
+   * Missing in responses from an older backend; `analyzeLot` fills it in
+   * (see `resolveModelMode` in api/client.ts).
+   */
+  model_mode?: ModelMode;
 }
 
 /** One uploaded photo of a multi-photo lot (`photos[]` in POST /api/analyze). */

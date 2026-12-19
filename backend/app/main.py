@@ -49,12 +49,20 @@ _DETECT_LOCK = threading.Lock()
 async def lifespan(_app: FastAPI):
     # Fail at startup (not at the first request) if the price table is broken.
     try:
-        pricing.load_price_table()
+        table = pricing.load_price_table()
     except pricing.PriceTableError as exc:
         log.error("Cannot start: %s", exc)
         raise RuntimeError(f"Invalid price table: {exc}") from None
+    # Loads the weights now (not at the first request). A count-only model needs the flat
+    # unsorted price; without it every analysis would fail, so refuse to start.
+    info = detector.detector_info()
+    if info["model_mode"] == "count_only" and table.get("unsorted_price") is None:
+        log.error("Cannot start: %s", pricing.MISSING_UNSORTED_PRICE)
+        raise RuntimeError(f"Invalid price table: {pricing.MISSING_UNSORTED_PRICE}")
     log.info(
-        "PalletScan ready: llm_provider=%s, heic=%s, max_upload=%s MB per photo, %s MB per lot",
+        "PalletScan ready: detector=%s (%s, %s), llm_provider=%s, heic=%s, max_upload=%s MB per photo, "
+        "%s MB per lot",
+        info["detector"], info["model_version"], info["model_mode"],
         config.llm_provider_name(), HEIC_SUPPORTED, _mb(config.max_upload_bytes()),
         _mb(config.max_total_upload_bytes()),
     )
@@ -189,7 +197,8 @@ async def _unhandled(_request: Request, exc: Exception) -> JSONResponse:
 @app.get("/api/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     info = detector.detector_info()
-    return HealthResponse(status="ok", detector=info["detector"], llm_provider=config.llm_provider_name())
+    return HealthResponse(status="ok", detector=info["detector"], llm_provider=config.llm_provider_name(),
+                          model_mode=info["model_mode"])
 
 
 @app.get("/api/prices")
@@ -354,6 +363,7 @@ def _analyze_sync(uploads: list[_Upload], listing_text: str | None) -> AnalyzeRe
             model_version=info["model_version"],
             detector=info["detector"],
             llm_provider=analysis.llm_provider,
+            model_mode=info["model_mode"],
         ),
         photos=results,
     )

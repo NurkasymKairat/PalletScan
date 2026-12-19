@@ -6,15 +6,15 @@ well the whole system works.
 
 ```
 ml/
-├── data.yaml                 Ultralytics dataset config (6 classes, paths)
-├── pallet_classes.py         fixed class list shared by all scripts
+├── data.yaml                 Ultralytics dataset config (1 class `pallet` by default, paths)
+├── pallet_classes.py         fixed class lists shared by all scripts
 ├── prepare_dataset.py        Roboflow export -> grouped train/val/test split
 ├── train.py                  YOLO fine-tuning, copies best.pt to backend/models/
 ├── colab_train.ipynb         same training on a free Colab GPU
 ├── requirements.txt          full toolchain (ultralytics -> torch)
 ├── requirements-eval.txt     light deps: prep, metrics, tests, eval from JSON
 ├── eval/
-│   ├── eval_detection.py     counting / type / grade metrics on the test split
+│   ├── eval_detection.py     counting (+ type / grade) metrics on the test split
 │   ├── eval_listings.py      listing-text extraction accuracy
 │   ├── eval_pricing.py       end-to-end price vs expert price
 │   ├── run_all.py            runs all three -> eval/results/report.md
@@ -26,7 +26,18 @@ ml/
 
 ## Classes
 
-The YOLO class order is fixed and shared with `backend/app/detector.py`. Never reorder it.
+**Default: one class `pallet` - the first model only counts pallets.** Real photos showed
+that type and grade are hard to see from typical angles; classification comes later
+(possibly as a separate crop classifier). A count-only model makes the backend report
+every detection as `type: "unknown", grade: "unknown"` (`meta.model_mode == "count_only"`)
+and price the lot at the flat `unsorted_price` from `backend/data/prices.yaml`.
+
+| id | name |
+|---|---|
+| 0 | `pallet` |
+
+The 6-class path (type x grade) still works end to end: `prepare_dataset.py --classes six`.
+Its class order is fixed and shared with `backend/app/detector.py`. Never reorder it.
 
 | id | name | type | grade |
 |---|---|---|---|
@@ -37,9 +48,17 @@ The YOLO class order is fixed and shared with `backend/app/detector.py`. Never r
 | 4 | `standard_grade_2` | standard | grade_2 |
 | 5 | `standard_needs_repair` | standard | needs_repair |
 
-Create the classes in Roboflow with exactly these names. Roboflow sorts class names
-alphabetically, which happens to give the same order; if an export ever has a different
-order, `prepare_dataset.py` detects it from the export's `data.yaml` and remaps the ids.
+For the 6-class mode create the classes in Roboflow with exactly these names. Roboflow sorts
+class names alphabetically, which happens to give the same order; if an export ever has a
+different order, `prepare_dataset.py --classes six` detects it from the export's `data.yaml`
+and remaps the ids. In the default mode the class names do not matter: every box becomes
+class 0 `pallet`.
+
+The backend accepts weights with the 6 class names (classified) or with exactly one class
+(count-only). One class named e.g. `pallet`, `pallets`, `Pallet`, `паллета`, `поддоны` or
+`item` (Ultralytics' name with `single_cls=True`) loads silently; any other single name loads
+with a warning in the log that names the class. Multi-class foreign weights (stock COCO
+`yolo11n.pt`, ...) are rejected and the backend falls back to the mock detector.
 
 ## Setup
 
@@ -89,22 +108,68 @@ is undone automatically. Alternatives:
 
 Photos that match no rule become their own group and are listed in a warning.
 
-### Labelling guideline (stub - to be completed by the team's pallet expert)
+### Labelling guideline - phase 1: count pallets (one class `pallet`)
 
-General rules:
+What the model counts: **the pallets of the FRONT ROW of stacks** - the stacks nearest to
+the camera whose faces are visible. Stacks standing behind them (depth) are **not labelled
+and not counted** for now. A front-row stack that is only half-height counts with its real
+number of pallets. Example: a photo with two full front stacks (20 pallets each) and one half
+stack (about 10) is labelled with about 50 boxes; the stacks visible behind them get 0 boxes.
 
-1. **One box per pallet.** In a side-view stack each pallet is a separate box covering
-   its full visible side (top deck, blocks, bottom deck). Do not draw one box for the
-   whole stack.
-2. Boxes are tight around the visible pallet; do not include the neighbouring pallet.
-3. **Partially hidden pallets:** label a pallet if you can see at least about a third of
+1. **One box per pallet**, class `pallet`. The box covers the whole visible pallet, from its
+   top deck to its bottom boards; in a corner view include both visible faces in one box.
+   Never one box for a whole stack.
+2. Boxes are tight; do not include the neighbouring pallet above or below.
+3. **Label EVERY front-row pallet.** An unlabelled front-row pallet teaches the model that
+   pallets are background, and the count of every photo goes down. If you cannot tell
+   where one pallet ends and the next begins in part of the photo, crop that part out or
+   skip the photo rather than label it half.
+4. **Back rows.** Unlabelled back-row pallets are treated as background by YOLO too: they look
+   exactly like the pallets we label, so they confuse the model somewhat. Therefore:
+   * prefer framing where no back row is visible - shoot against a wall or open space, or
+     step closer so that only the front row fills the frame;
+   * when a back row is unavoidable, leave it unlabelled **consistently in every photo**
+     (never sometimes label it);
+   * if front-row and back-row pallets cannot be told apart in part of the photo, crop that
+     part out or skip the photo;
+   * photos of long rows of stacks receding into the distance stay out of the first dataset.
+5. Pallets in the background that are not part of the lot are not labelled.
+6. **Shooting:** one stack (or one front row) per photo is preferred, with the whole stack in
+   the frame (top pallet and floor visible). Take **3 shots per stack** from slightly different
+   positions and name them `stack012_01.jpg`, `stack012_02.jpg`, `stack012_03.jpg` (see the
+   naming section above: all photos of a stack go to the same split).
+7. Optional: write down the **true number of front-row pallets** you counted on site in
+   `counts.csv` (see below). It catches labelling mistakes and lets photos be evaluated before
+   they are labelled.
+8. Every photo must be checked by a second person before export.
+
+#### Trader counts - `counts.csv`
+
+A CSV file with a header and two columns, put into the export folder (or the zip) next to
+`data.yaml`:
+
+```csv
+photo,count
+stack012_01.jpg,50
+stack012_02.jpg,50
+stack013_01.jpg,18
+```
+
+`photo` is the file name as photographed (Roboflow's renaming `stack012_01_jpg.rf.<hash>.jpg`
+is matched automatically); `count` is the number of front-row pallets the trader knows is in the
+photo. `prepare_dataset.py` copies it to `ml/datasets/pallets/counts.csv` (one file for all splits,
+columns `photo,count,split`, `photo` = output file name) and warns for every photo whose number
+of labelled boxes differs from the trader count - usually a missed or doubled box.
+`eval_detection.py --counts` and `run_all.py` score the model against these counts too.
+
+### Labelling guideline - later phase: type and grade (6 classes, `--classes six`)
+
+Kept for the classification phase. Same box rules as above; each box also gets its class:
+
+3a. **Partially hidden pallets:** label a pallet if you can see at least about a third of
    its side and could tell its type. If the grade cannot be judged because of the
    occlusion, label the grade the expert considers most likely and add the photo to the
-   "uncertain" list in the team sheet. Pallets that are only a sliver at the edge or
-   completely hidden are not labelled (the counting metric then expects them to be
-   missed too - note such photos).
-4. Pallets in the background that are not part of the lot are not labelled.
-5. Every photo must be checked by a second person before export.
+   "uncertain" list in the team sheet.
 
 Type:
 
@@ -124,8 +189,9 @@ Borderline rule: _TODO (e.g. "when in doubt between grade_1 and grade_2 choose g
 ```bash
 python ml/prepare_dataset.py --src ~/Downloads/pallets.v1i.yolov11.zip --out ml/datasets/pallets
 python ml/prepare_dataset.py --src ~/Downloads/pallets-roboflow --out ml/datasets/pallets   # unzipped
-# options: --val 0.15 --test 0.15 --seed 42 --group-csv groups.csv --overwrite
-#          --skip-invalid (drop photos with broken labels) --allow-unlabeled --link
+python ml/prepare_dataset.py --src export.zip --classes six --overwrite                      # 6-class dataset
+# options: --classes single|six (default single) --val 0.15 --test 0.15 --seed 42 --group-csv groups.csv
+#          --overwrite --skip-invalid (drop photos with broken labels) --allow-unlabeled --link
 ```
 
 The script accepts the Roboflow export **zip itself**, the unzipped export (`train/valid/test`
@@ -140,10 +206,20 @@ flat folder (`images/` + `labels/`, or images and `.txt` side by side).
   re-split by stack together with the original and end up in val/test too.
 * Export: format **YOLOv11** (YOLOv8 is identical), "Download zip". Roboflow renames files to
   `stack012_03_jpg.rf.<hash>.jpg`; the stack grouping undoes that, the output keeps those names.
-It validates every label (class id 0-5, 5 values per line, normalized coordinates,
-non-empty boxes; polygons are rejected) and stops on errors, prints a per-split class
-balance table and warns about classes below 10 % of the boxes. The split is deterministic
-for a given `--seed`.
+It validates every label (5 values per line, normalized coordinates, non-empty boxes;
+polygons are rejected) and stops on errors. The split is deterministic for a given `--seed`.
+
+* **Default (`--classes single`):** every box becomes class 0 `pallet`, whatever the export's
+  classes are (one class of any name such as `Pallets`, the 6 classes, or anything else; class
+  ids are checked against the export's `data.yaml` when it has one). It prints the mapping
+  (`source class -> 0 pallet`, boxes per source class) and a **pallets-per-photo** table per
+  split: min / median / max / mean boxes per photo and how many photos have <=10, 11-20 and
+  >20 pallets - what matters for counting. `data.yaml` gets `names: {0: pallet}`.
+* **`--classes six`:** class ids must be 0-5 (remapped by name from the export's `data.yaml`),
+  prints a per-split class balance table and warns about classes below 10 % of the boxes.
+
+A photo without a label file but with a trader count is never used as a background photo
+(even with `--allow-unlabeled`); it is skipped with a note on how to evaluate it.
 
 ## Training
 
@@ -159,12 +235,16 @@ python ml/train.py --model yolo11s.pt --imgsz 960 --device 0
 Options: `--model --epochs --imgsz --batch --device --seed --patience --workers
 --project --name --out --no-copy --data`.
 
-The run is saved under `ml/runs/<name>/` (git-ignored). At the end the best checkpoint
-is copied to `backend/models/pallet.pt` and a sidecar `backend/models/pallet.json`
-records date, dataset counts per split/class, all arguments and the final validation
-metrics (precision, recall, mAP50, mAP50-95). Ultralytics is imported lazily, so
+The class names come from the prepared dataset's own `data.yaml` (so a `--classes six`
+dataset trains the 6-class model without editing `ml/data.yaml`); labels with class ids the
+dataset does not have stop the run. The run is saved under `ml/runs/<name>/` (git-ignored).
+At the end the best checkpoint is copied to `backend/models/pallet.pt` and a sidecar
+`backend/models/pallet.json` records date, `class_mode` (`single`/`six`), `model_mode`
+(`count_only`/`classified`), class names, dataset counts per split/class, all arguments and
+the final validation metrics (precision, recall, mAP50, mAP50-95). Ultralytics is imported lazily, so
 `--dry-run` works without it. Restart the backend after replacing `pallet.pt`
-(weights are loaded once); `GET /api/health` must then say `"detector": "yolo"`.
+(weights are loaded once); `GET /api/health` must then say `"detector": "yolo"` and
+`"model_mode": "count_only"` for the default one-class model.
 
 Pretrained weights (`--model yolo11n.pt`, `yolo11s.pt`, ...) are downloaded once from the
 Ultralytics GitHub releases into `~/.config/Ultralytics/pretrained/` - not into the current
@@ -204,14 +284,30 @@ as the app (`PALLET_CONF`, default 0.35) and the same weights path (`PALLET_MODE
 
 ```bash
 python ml/eval/eval_detection.py --source yolo
+python ml/eval/eval_detection.py --source yolo --counts ml/datasets/pallets/counts.csv
 python ml/eval/eval_detection.py --source predictions llm_baseline.json --name llm_baseline
+python ml/eval/eval_detection.py --source predictions llm_baseline.json --count-only
 # options: --test-dir ml/datasets/pallets/test --iou 0.5 --min-conf 0.0 --strict --out-dir
+#          --count-only --counts FILE.csv
 ```
 
-Runs on the held-out **test** split only. Reported metrics:
+Runs on the held-out **test** split only.
+
+**Count-only vs classified.** The script scores **count-only** when the test split's dataset
+has one class (`ml/datasets/pallets/data.yaml`), when the backend model is count-only
+(`--source yolo`), or when any prediction has type/grade `unknown`; `--count-only` forces it
+(with either source), e.g. to score a 6-class model or a vision-LLM predictions file on
+counting only against one-class labels, or a count-only model against 6-class labels. In
+count-only mode classes are ignored: counting and class-agnostic box metrics are reported,
+type/grade accuracy and the confusion matrix are shown as `n/a (count-only)` in the JSON and
+the Markdown. Otherwise (6-class labels and 6-class predictions) everything below is reported.
+The mode and the reason are printed at the top of the report.
+
+Reported metrics:
 
 * **Counting (per photo):** MAE of the pallet count, exact-count rate, share within +-1,
-  bias = mean(predicted - true) (negative = undercounting), MAPE.
+  bias = mean(predicted - true) (negative = undercounting), MAPE. Also **by stack size**:
+  the same numbers for photos with <=10, 11-20 and >20 labelled pallets (both modes).
 * **Boxes:** predictions are matched one-to-one to ground truth, class-agnostic, greedily
   by IoU (highest first) with IoU >= 0.5. Unmatched ground truth = **missed**, unmatched
   predictions = **extra**; recall, precision, per-class missed/extra.
@@ -221,6 +317,17 @@ Runs on the held-out **test** split only. Reported metrics:
 
 Ground-truth boxes are converted to pixels using the EXIF-corrected photo size, the same
 coordinate system the backend returns.
+
+**vs trader counts (`--counts counts.csv`).** With the trader's `counts.csv` (columns
+`photo,count`, see the labelling section) the counting metrics - MAE, exact rate, within +-1,
+bias and the stack-size breakdown - are also computed against those numbers, in a separate
+section "Counting vs trader counts". Photos missing from the file are listed and skipped for
+that section. A test photo that has a count but **no label file** is scored only there (count-only
+ground truth: photos can be evaluated before they are labelled - copy them into
+`test/images/` without a `.txt`); box metrics still need labels. With `--counts`, a test photo
+with neither labels nor a count is not scored at all (warning); without `--counts` a missing
+label file still means "no pallets". `run_all.py` uses `ml/datasets/pallets/counts.csv`
+automatically when it exists.
 
 #### Predictions JSON format (`--source predictions`)
 
@@ -247,7 +354,8 @@ with exactly the same code:
 * Each value is the list of detections for that photo, in the backend `Detection`
   schema: `box` in **absolute pixels of the EXIF-oriented original image**
   (`x1,y1` top-left, `x2,y2` bottom-right), `type` in `euro|standard`, `grade` in
-  `grade_1|grade_2|needs_repair`. `id` is optional/ignored; `confidence` is optional
+  `grade_1|grade_2|needs_repair`, or both `unknown` for a count-only detector (the file is
+  then scored count-only). `id` is optional/ignored; `confidence` is optional
   (default 1.0) and only used by `--min-conf`.
 * An empty list means "no pallets". A test photo missing from the file is scored as zero
   detections and reported as a warning (`--strict` makes it an error).
@@ -314,7 +422,10 @@ twice. The per-lot table shows the number of photos and skipped duplicates.
 
 For each lot: `extract_listing(text)` -> `detect(photo)` for every photo ->
 `price_lot(<all detections>, listing)`, and separately
-`price_lot(<detections built from labels>, listing)`. Reported for both:
+`price_lot(<detections built from labels>, listing)`. In count-only mode (`--count-only`, or
+automatically when the backend model is count-only; `run_all.py` also when the dataset has one
+class) every label box is a pallet of unknown type/grade, priced at the flat `unsorted_price`
+like the app prices a count-only model. Reported for both:
 share of lots within +-10 % of the expert price, median and mean absolute % error, mean
 signed % error. The gap between the two rows is caused by the detector; the error left
 in the ground-truth row comes from listing extraction and the price table.
@@ -327,7 +438,7 @@ is a two-stack lot with one label file per photo).
 ```bash
 python ml/eval/run_all.py
 python ml/eval/run_all.py --det-source predictions llm_baseline.json --also-yolo
-# options: --test-dir --listings --lots --no-vision --out-dir
+# options: --test-dir --listings --lots --no-vision --out-dir --count-only --counts
 ```
 
 Writes `ml/eval/results/report.md` (paste into the project README) and `summary.json`.
@@ -344,16 +455,20 @@ ml/.venv/bin/python -m pytest ml/tests
 Offline, no ultralytics/torch and no backend needed: metric functions (IoU, matching,
 MAE, accuracies, confusion matrix, price tolerance), label validation, grouped split
 without leakage, zip input, pretrained-weights handling, and the three eval scripts with
-fake backend functions. When ultralytics is installed, `test_pipeline.py` additionally trains
-1 epoch on a tiny synthetic dataset (from `yolo11n.yaml`, no download, ~10 s on CPU) and runs
-the result through `backend/app/detector.py`; without ultralytics that test is skipped.
+fake backend functions, and the count-only path (`test_count_only.py`: one-class prep,
+`counts.csv`, count-only metrics, eval/pricing/run_all in count-only mode). When ultralytics is
+installed, `test_pipeline.py` additionally trains 1 epoch on a tiny synthetic dataset in each class
+mode (from `yolo11n.yaml`, no download, ~10 s each on CPU) and runs the result through
+`backend/app/detector.py`; without ultralytics those tests are skipped.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
 | `ERROR: ... is not empty (use --overwrite ...)` | `ml/datasets/pallets` already exists; add `--overwrite`. |
-| `export classes [...] do not match the PalletScan classes` | A class is misspelled in Roboflow. Rename it there and export a new version. |
+| `export classes [...] do not match the PalletScan classes` | Only with `--classes six`: a class is misspelled in Roboflow. Rename it there and export a new version (the default one-class mode accepts any names). |
+| `N photo(s) where the number of labelled boxes differs from the trader count` | A missed/doubled box, a back-row pallet labelled, or a typo in `counts.csv`. Check those photos in Roboflow. |
+| Backend log `Single-class weights with class name 'X'` | One-class weights whose class is not called `pallet` (or similar). They are used as a count-only model; just check they are the team's weights. |
 | `N photo(s) did not match the grouping rule` | Photos not named `<stack>_<n>.jpg`. Rename before uploading to Roboflow or pass `--group-csv`. |
 | Pallets look squashed or stretched in `ml/runs/<name>/train_batch*.jpg` | Roboflow "Resize: Stretch" was left on. Create a version without it and export again. |
 | `could not download pretrained weights` | No access to github.com. Download `yolo11n.pt` manually and pass `--model <path>`. |

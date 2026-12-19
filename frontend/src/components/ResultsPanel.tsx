@@ -1,10 +1,12 @@
+import { resolveModelMode } from '../api/client';
 import type { AnalyzeResponse, PhotoResult } from '../types/api';
 import {
   formatDiffPct,
   formatGradeLabel,
   formatMoney,
   formatTypeLabel,
-  GRADE_STYLES,
+  gradeStyle,
+  isUnsortedClass,
   VERDICT_DISPLAY,
 } from '../utils/scaling';
 import { DetectionOverlay } from './DetectionOverlay';
@@ -29,7 +31,8 @@ export function ResultsPanel({
   onToggleInclude = () => {},
 }: ResultsPanelProps) {
   const { photos, summary, listing, pricing, explanation, meta } = result;
-  const verdictInfo = VERDICT_DISPLAY[pricing.verdict];
+  const verdictInfo = VERDICT_DISPLAY[pricing.verdict] ?? VERDICT_DISPLAY.unknown;
+  const countOnly = resolveModelMode(meta, photos) === 'count_only';
   const isMock = meta.detector === 'mock';
   const isMulti = photos.length > 1;
   const includedCount = photos.filter((p) => p.included).length;
@@ -73,6 +76,83 @@ export function ResultsPanel({
         </div>
       )}
 
+      {/* Count-only model: the pallet count is the main result */}
+      {countOnly && (
+        <section
+          aria-busy={isRepricing}
+          aria-labelledby="pallet-count-heading"
+          data-testid="count-hero"
+          className={`rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${valuationState}`}
+        >
+          <h3 id="pallet-count-heading" className="text-sm font-semibold text-slate-800">
+            Pallets counted
+          </h3>
+          <div className="mt-1 flex flex-wrap items-end gap-x-4 gap-y-2">
+            <p className="tabular-nums leading-none text-slate-900">
+              <span className="text-5xl font-bold tracking-tight" data-testid="hero-total">
+                {summary.total}
+              </span>{' '}
+              <span className="text-base font-medium text-slate-600">
+                pallet{summary.total === 1 ? '' : 's'}
+              </span>
+            </p>
+            <p className="pb-1 text-xs text-slate-500">
+              {isMulti
+                ? `${includedCount} of ${photos.length} photos included`
+                : 'in the photo'}
+            </p>
+          </div>
+          {isMulti && (
+            <ul
+              aria-label="Pallets per photo"
+              data-testid="per-photo-counts"
+              className="mt-3 flex flex-wrap gap-2"
+            >
+              {photos.map((p, pos) => (
+                <li
+                  key={p.index}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs tabular-nums ${
+                    p.included
+                      ? 'border-slate-200 bg-slate-50 text-slate-600'
+                      : 'border-dashed border-slate-300 bg-white text-slate-400'
+                  }`}
+                >
+                  Photo {pos + 1}:{' '}
+                  <span
+                    className={`text-sm font-bold ${p.included ? 'text-slate-900' : 'text-slate-400 line-through'}`}
+                  >
+                    {p.count}
+                  </span>
+                  {!p.included && <span> (excluded)</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p
+            role="note"
+            data-testid="count-only-note"
+            className="mt-4 flex gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-relaxed text-sky-900"
+          >
+            <svg
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              aria-hidden="true"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600"
+            >
+              <path
+                fillRule="evenodd"
+                d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
+                clipRule="evenodd"
+              />
+            </svg>
+            <span>
+              This model counts pallets only; type and grade are not determined. The price uses a
+              flat per-pallet price for unsorted pallets.
+            </span>
+          </p>
+        </section>
+      )}
+
       {/* Annotated Image(s) */}
       {isMulti ? (
         <LotPhotos
@@ -81,6 +161,7 @@ export function ResultsPanel({
           pendingIndex={repricePendingIndex}
           repriceError={repriceError}
           onToggleInclude={onToggleInclude}
+          countOnly={countOnly}
         />
       ) : (
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -88,6 +169,7 @@ export function ResultsPanel({
             imageUrl={imageUrls[photos[0].index]}
             imageInfo={photos[0].image}
             detections={photos[0].detections}
+            countOnly={countOnly}
           />
         </section>
       )}
@@ -130,7 +212,7 @@ export function ResultsPanel({
             </p>
             {pricing.price_per_pallet_avg !== null && (
               <p className="mt-0.5 text-xs text-slate-500">
-                Avg {formatMoney(pricing.price_per_pallet_avg, pricing.currency)} / pallet
+                {countOnly ? 'Flat' : 'Avg'} {formatMoney(pricing.price_per_pallet_avg, pricing.currency)} / pallet
               </p>
             )}
           </div>
@@ -156,10 +238,13 @@ export function ResultsPanel({
       {/* Class Breakdown Table */}
       <section
         aria-busy={isRepricing}
+        data-testid="class-breakdown"
         className={`rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${valuationState}`}
       >
         <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-800">Breakdown by Class</h3>
+          <h3 className="text-sm font-semibold text-slate-800">
+            {countOnly ? 'Price Breakdown' : 'Breakdown by Class'}
+          </h3>
           <span className="text-xs font-medium text-slate-500">
             Total: {summary.total}
           </span>
@@ -169,8 +254,14 @@ export function ResultsPanel({
           <table className="min-w-full divide-y divide-slate-200 text-left text-xs sm:text-sm">
             <thead>
               <tr className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 sm:text-xs">
-                <th className="py-2 pr-2 sm:pr-3">Type</th>
-                <th className="py-2 pr-2 sm:pr-3">Grade</th>
+                {countOnly ? (
+                  <th className="py-2 pr-2 sm:pr-3">Pallets</th>
+                ) : (
+                  <>
+                    <th className="py-2 pr-2 sm:pr-3">Type</th>
+                    <th className="py-2 pr-2 sm:pr-3">Grade</th>
+                  </>
+                )}
                 <th className="py-2 pr-2 text-right sm:pr-3">Count</th>
                 <th className="py-2 pr-2 text-right sm:pr-3">Unit Price</th>
                 <th className="py-2 text-right">Subtotal</th>
@@ -179,24 +270,35 @@ export function ResultsPanel({
             <tbody className="divide-y divide-slate-100">
               {summary.by_class.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-4 text-center text-xs text-slate-500">
-                    No pallets detected.
+                  <td colSpan={countOnly ? 4 : 5} className="py-4 text-center text-xs text-slate-500">
+                    {countOnly ? 'No pallets counted.' : 'No pallets detected.'}
                   </td>
                 </tr>
               ) : (
                 summary.by_class.map((row) => {
-                  const style = GRADE_STYLES[row.grade];
+                  const style = gradeStyle(row.grade);
+                  const unsorted = isUnsortedClass(row);
                   return (
-                    <tr key={`${row.type}-${row.grade}`}>
-                      <td className="py-2.5 pr-2 font-medium text-slate-800 sm:pr-3">
-                        {formatTypeLabel(row.type)}
-                      </td>
-                      <td className="py-2.5 pr-2 sm:pr-3">
-                        <span className="inline-flex items-center gap-1.5 text-slate-700">
-                          <span className={`h-2 w-2 shrink-0 rounded-full ${style.dotColor}`} />
-                          {formatGradeLabel(row.grade)}
-                        </span>
-                      </td>
+                    <tr key={`${row.type}-${row.grade}`} data-testid="breakdown-row">
+                      {countOnly ? (
+                        <td className="py-2.5 pr-2 font-medium text-slate-800 sm:pr-3">
+                          {unsorted
+                            ? 'Unsorted pallets'
+                            : `${formatTypeLabel(row.type)}, ${formatGradeLabel(row.grade)}`}
+                        </td>
+                      ) : (
+                        <>
+                          <td className="py-2.5 pr-2 font-medium text-slate-800 sm:pr-3">
+                            {unsorted ? 'Unsorted' : formatTypeLabel(row.type)}
+                          </td>
+                          <td className="py-2.5 pr-2 sm:pr-3">
+                            <span className="inline-flex items-center gap-1.5 text-slate-700">
+                              <span className={`h-2 w-2 shrink-0 rounded-full ${style.dotColor}`} />
+                              {formatGradeLabel(row.grade)}
+                            </span>
+                          </td>
+                        </>
+                      )}
                       <td className="py-2.5 pr-2 text-right tabular-nums text-slate-800 sm:pr-3">
                         {row.count}
                       </td>
