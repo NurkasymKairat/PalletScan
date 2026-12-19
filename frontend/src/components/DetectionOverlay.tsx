@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useImagePlacement } from '../hooks/useImagePlacement';
 import type { Detection, ImageInfo, PalletGrade } from '../types/api';
 import { numberDetections } from '../utils/numbering';
 import {
@@ -7,7 +8,6 @@ import {
   NEUTRAL_STYLE,
   scaleBox,
   shortTypeLabel,
-  type RenderedSize,
 } from '../utils/scaling';
 
 interface DetectionOverlayProps {
@@ -46,11 +46,6 @@ function numberFontPx(boxHeight: number): number {
   return Math.max(10, Math.min(12, Math.round(boxHeight * 0.55)));
 }
 
-interface RenderedPlacement extends RenderedSize {
-  left: number;
-  top: number;
-}
-
 export function DetectionOverlay({
   imageUrl,
   imageInfo,
@@ -58,64 +53,16 @@ export function DetectionOverlay({
   photoLabel,
   countOnly = false,
 }: DetectionOverlayProps) {
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const frameRef = useRef<HTMLDivElement | null>(null);
-  const [renderedSize, setRenderedSize] = useState<RenderedPlacement>({
-    width: 0,
-    height: 0,
-    left: 0,
-    top: 0,
-  });
+  const {
+    imgRef,
+    frameRef,
+    placement: renderedSize,
+    measure: measureImage,
+  } = useImagePlacement([imageUrl, imageInfo.width, imageInfo.height]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [showLabels, setShowLabels] = useState(
     detections.length <= (countOnly ? MAX_DETECTIONS_WITH_NUMBERS : MAX_DETECTIONS_WITH_LABELS),
   );
-
-  const measureImage = useCallback(() => {
-    const el = imgRef.current;
-    if (!el) return;
-    // Fractional rect size keeps boxes sub-pixel exact; client* is the fallback (e.g. jsdom).
-    const rect = el.getBoundingClientRect();
-    const width = rect.width || el.clientWidth;
-    const height = rect.height || el.clientHeight;
-    // The image is centred inside the frame (letterboxed when height-limited), so the
-    // overlay is positioned on the image itself, not on the frame.
-    const frame = frameRef.current;
-    let left = 0;
-    let top = 0;
-    if (frame) {
-      const frameRect = frame.getBoundingClientRect();
-      left = rect.left - frameRect.left - frame.clientLeft;
-      top = rect.top - frameRect.top - frame.clientTop;
-    }
-    setRenderedSize((prev) =>
-      prev.width === width && prev.height === height && prev.left === left && prev.top === top
-        ? prev
-        : { width, height, left, top },
-    );
-  }, []);
-
-  useLayoutEffect(() => {
-    measureImage();
-  }, [imageUrl, imageInfo.width, imageInfo.height, measureImage]);
-
-  useEffect(() => {
-    const el = imgRef.current;
-    if (!el) return;
-
-    let observer: ResizeObserver | undefined;
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => measureImage());
-      observer.observe(el);
-      if (frameRef.current) observer.observe(frameRef.current);
-    }
-
-    window.addEventListener('resize', measureImage);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', measureImage);
-    };
-  }, [measureImage]);
 
   const usePixelScaling = renderedSize.width > 0 && renderedSize.height > 0;
   const numbers = useMemo(

@@ -2,18 +2,23 @@
 """Fine-tune an Ultralytics YOLO detector on the PalletScan dataset.
 
 After training, the best checkpoint is copied to backend/models/pallet.pt and a
-sidecar backend/models/pallet.json records date, class mode and names, dataset
-counts, arguments and validation metrics.
+sidecar backend/models/pallet.json records date, class mode and names, the image size
+(the backend predicts at that size), dataset counts, arguments and validation metrics.
 
 The classes come from the prepared dataset (<dataset>/data.yaml written by
-prepare_dataset.py): one class `pallet` (default, count-only model) or the 6
-type x grade classes (`prepare_dataset.py --classes six`).
+prepare_dataset.py): `stack` + `block` (team default), one class `pallet` (count-only
+model) or the 6 type x grade classes (`prepare_dataset.py --classes six`).
+
+Image size: blocks are small, so a stack_block dataset trains at --imgsz 1280 by default
+(the others at 640). On a Colab T4 (16 GB) yolo11n at 1280 fits --batch 8 (16 may run out of
+memory; --batch -1 lets Ultralytics pick); yolo11s at 1280 needs --batch 4. If CUDA runs out of
+memory, halve --batch; if it still does, use --imgsz 960 and expect more missed far blocks.
 
 Examples
 --------
     python ml/train.py                                  # yolo11n, 100 epochs, auto device
     python ml/train.py --epochs 150 --batch 8 --device cpu
-    python ml/train.py --device 0 --imgsz 960           # Colab GPU
+    python ml/train.py --device 0 --batch 8             # Colab GPU, stack_block at 1280
     python ml/train.py --dry-run                        # check paths/dataset without training
 """
 from __future__ import annotations
@@ -74,8 +79,8 @@ def resolve_data_yaml(data: Path, run_root: Path) -> tuple[Path, Path, list[str]
             names = ds_names
     names = names or list(CLASS_NAMES)
     if mode_of_names(names) is None:
-        raise SystemExit(f"ERROR: class names in {data} ({names}) are neither one class (count-only) "
-                         f"nor the 6 PalletScan classes {CLASS_NAMES}. Run prepare_dataset.py again.")
+        raise SystemExit(f"ERROR: class names in {data} ({names}) are neither one class (count-only), "
+                         f"stack + block, nor the 6 PalletScan classes {CLASS_NAMES}. Run prepare_dataset.py again.")
     cfg.update({"path": str(root), "names": dict(enumerate(names)), "nc": len(names)})
     run_root.mkdir(parents=True, exist_ok=True)
     out = run_root / "data.resolved.yaml"
@@ -132,8 +137,15 @@ def extract_metrics(results, trainer) -> dict:
     return out
 
 
+DEFAULT_IMGSZ = {"stack_block": 1280, "single": 640, "six": 640}
+
+
+def default_imgsz(mode: str | None) -> int:
+    return DEFAULT_IMGSZ.get(mode or "six", 640)
+
+
 def write_sidecar(path: Path, *, args: dict, counts: dict, metrics: dict, best: Path | None, run_dir: Path | None,
-                  names: list[str] | None = None):
+                  names: list[str] | None = None, imgsz: int | None = None):
     names = list(names or CLASS_NAMES)
     mode = mode_of_names(names) or "six"
     info = {
@@ -141,6 +153,8 @@ def write_sidecar(path: Path, *, args: dict, counts: dict, metrics: dict, best: 
         "class_mode": mode,
         "model_mode": MODEL_MODE[mode],
         "classes": names,
+        # the backend predicts at this size (env PALLET_IMGSZ overrides)
+        "imgsz": int(imgsz if imgsz is not None else args.get("imgsz") or default_imgsz(mode)),
         "dataset": counts,
         "args": args,
         "val_metrics": metrics,
@@ -162,7 +176,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data", type=Path, default=ML_DIR / "data.yaml")
     ap.add_argument("--model", default="yolo11n.pt", help="pretrained weights or model yaml (default yolo11n.pt)")
     ap.add_argument("--epochs", type=int, default=100)
-    ap.add_argument("--imgsz", type=int, default=640)
+    ap.add_argument("--imgsz", type=int, default=None,
+                    help="training (and inference) image size; default 1280 for stack_block, else 640")
     ap.add_argument("--batch", type=int, default=16, help="batch size (-1 = auto)")
     ap.add_argument("--device", default=None, help="'cpu', '0', '0,1', 'mps'; default: auto")
     ap.add_argument("--seed", type=int, default=42)
@@ -186,7 +201,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"ERROR: labels use class ids {bad} but the dataset has {len(names)} class(es) {names}. "
                          "Run prepare_dataset.py again (default: one class 'pallet').")
     mode = mode_of_names(names)
-    print(f"Classes: {names} ({'count-only model' if mode == 'single' else 'type x grade model'})")
+    kind = {"single": "count-only model", "six": "type x grade model", "stack_block": "stack + edge-block model"}[mode]
+    print(f"Classes: {names} ({kind})")
+    if a.imgsz is None:
+        a.imgsz = default_imgsz(mode)
+        print(f"Image size: {a.imgsz} (default for {mode}; --imgsz to change)")
     print(f"Dataset: {root}")
     for split, c in counts.items():
         print(f"  {split:5s} images={c['images']:4d} boxes={c['boxes']:5d}")
@@ -219,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Validation metrics: { {k: v for k, v in metrics.items() if k != 'raw'} }")
 
     write_sidecar(run_dir / "pallet.json", args=record_args, counts=counts, metrics=metrics, best=best, run_dir=run_dir,
-                  names=names)
+                  names=names, imgsz=a.imgsz)
     if not a.no_copy:
         if not best.exists():
             raise SystemExit(f"ERROR: best checkpoint not found at {best}")

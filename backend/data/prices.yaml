@@ -42,3 +42,8 @@ settings:
   # Leave empty to report foreign-currency prices without comparing them.
   # Example (NOT a current rate): exchange_rates: {USD: 500}
   exchange_rates: {}
+  # Stack + block model: pallets assumed in a front-row stack when NO stack of the same photo
+  # could be counted by its edge blocks. Trader's convention: yard stacks are built 20 high
+  # (truck loads are 25). PLACEHOLDER to confirm with the trader. It is the weakest estimate:
+  # such stacks are flagged and the notes ask the user to check the number.
+  full_stack_size: 20

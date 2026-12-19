@@ -9,8 +9,10 @@ import {
   isUnsortedClass,
   VERDICT_DISPLAY,
 } from '../utils/scaling';
+import { tallyStacks, type StackTally } from '../utils/stacks';
 import { DetectionOverlay } from './DetectionOverlay';
 import { LotPhotos } from './LotPhotos';
+import { StackPhotoView, type StackEditProps } from './StackPhotoView';
 
 interface ResultsPanelProps {
   /** Analysis result with `photos` already normalized (see analyzeLot). */
@@ -21,6 +23,24 @@ interface ResultsPanelProps {
   repricePendingIndex?: number | null;
   repriceError?: string | null;
   onToggleInclude?: (index: number, included: boolean) => void;
+  /** `stack_block` mode: original stacks and the stack count handlers. */
+  stackEdit?: StackEditProps;
+}
+
+const NO_STACK_EDIT: StackEditProps = {
+  originalStacks: new Map(),
+  onStackCountChange: () => {},
+  onStackReset: () => {},
+};
+
+/** "4 stacks · 2 counted, 1 estimated, 1 set by you". */
+function stackBreakdown(t: StackTally): string {
+  const parts = [
+    t.counted > 0 ? `${t.counted} counted` : '',
+    t.estimated > 0 ? `${t.estimated} estimated` : '',
+    t.manual > 0 ? `${t.manual} set by you` : '',
+  ].filter(Boolean);
+  return `${t.stacks} stack${t.stacks === 1 ? '' : 's'}${parts.length ? ` · ${parts.join(', ')}` : ''}`;
 }
 
 export function ResultsPanel({
@@ -29,10 +49,16 @@ export function ResultsPanel({
   repricePendingIndex = null,
   repriceError = null,
   onToggleInclude = () => {},
+  stackEdit,
 }: ResultsPanelProps) {
   const { photos, summary, listing, pricing, explanation, meta } = result;
   const verdictInfo = VERDICT_DISPLAY[pricing.verdict] ?? VERDICT_DISPLAY.unknown;
-  const countOnly = resolveModelMode(meta, photos) === 'count_only';
+  const mode = resolveModelMode(meta, photos);
+  const stackMode = mode === 'stack_block';
+  // Stack mode is priced like count-only: one unsorted row at a flat price.
+  const countOnly = mode === 'count_only' || stackMode;
+  const stackProps = stackMode ? (stackEdit ?? NO_STACK_EDIT) : undefined;
+  const tally = stackMode ? tallyStacks(photos) : null;
   const isMock = meta.detector === 'mock';
   const isMulti = photos.length > 1;
   const includedCount = photos.filter((p) => p.included).length;
@@ -102,6 +128,11 @@ export function ResultsPanel({
                 : 'in the photo'}
             </p>
           </div>
+          {tally && (
+            <p className="mt-2 text-sm font-medium text-slate-700" data-testid="stack-breakdown">
+              {stackBreakdown(tally)}
+            </p>
+          )}
           {isMulti && (
             <ul
               aria-label="Pallets per photo"
@@ -128,6 +159,19 @@ export function ResultsPanel({
               ))}
             </ul>
           )}
+          {tally && tally.estimated > 0 && (
+            <p
+              role="note"
+              data-testid="estimated-note"
+              className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900"
+            >
+              {tally.estimated === 1 ? 'One stack was' : `${tally.estimated} stacks were`} too
+              small in the photo to count block by block, so{' '}
+              {tally.estimated === 1 ? 'its number is' : 'their numbers are'} estimated (marked ≈).
+              Check {tally.estimated === 1 ? 'it' : 'them'} against the photo and correct{' '}
+              {tally.estimated === 1 ? 'it' : 'them'} below if needed.
+            </p>
+          )}
           <p
             role="note"
             data-testid="count-only-note"
@@ -146,6 +190,9 @@ export function ResultsPanel({
               />
             </svg>
             <span>
+              {stackMode
+                ? 'Each stack is counted by the corner blocks on its edge, one block per pallet. '
+                : ''}
               This model counts pallets only; type and grade are not determined. The price uses a
               flat per-pallet price for unsorted pallets.
             </span>
@@ -162,15 +209,48 @@ export function ResultsPanel({
           repriceError={repriceError}
           onToggleInclude={onToggleInclude}
           countOnly={countOnly}
+          stackEdit={stackProps}
         />
       ) : (
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <DetectionOverlay
-            imageUrl={imageUrls[photos[0].index]}
-            imageInfo={photos[0].image}
-            detections={photos[0].detections}
-            countOnly={countOnly}
-          />
+          {stackProps ? (
+            <>
+              {repriceError && (
+                <div
+                  role="alert"
+                  data-testid="reprice-error"
+                  className="mb-3 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
+                >
+                  Could not update the valuation: {repriceError}
+                </div>
+              )}
+              {isRepricing && (
+                <p
+                  role="status"
+                  data-testid="reprice-pending"
+                  className="mb-2 inline-flex items-center gap-1.5 text-xs font-medium text-slate-600"
+                >
+                  <span
+                    className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700"
+                    aria-hidden="true"
+                  />
+                  Updating valuation...
+                </p>
+              )}
+              <StackPhotoView
+                photo={photos[0]}
+                imageUrl={imageUrls[photos[0].index]}
+                {...stackProps}
+              />
+            </>
+          ) : (
+            <DetectionOverlay
+              imageUrl={imageUrls[photos[0].index]}
+              imageInfo={photos[0].image}
+              detections={photos[0].detections}
+              countOnly={countOnly}
+            />
+          )}
         </section>
       )}
 
@@ -184,7 +264,7 @@ export function ResultsPanel({
           <div>
             <h3 className="text-sm font-semibold text-slate-800">Valuation Summary</h3>
             <p className="text-xs text-slate-500">
-              Total detected pallets:{' '}
+              {stackMode ? 'Total pallets' : 'Total detected pallets'}:{' '}
               <span className="font-semibold text-slate-900" data-testid="total-count">
                 {summary.total}
               </span>

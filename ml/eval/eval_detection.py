@@ -2,6 +2,12 @@
 """Evaluate pallet detection/counting/grading on the held-out test split.
 
 Modes (chosen automatically, or --count-only to force count-only):
+  stack_block  stack + edge-block labels or model: pallets per photo are counted with the server's
+               own function (backend/app/stacks.py) from the predicted stacks and blocks, and
+               compared with the blocks per labelled stack and with trader counts; broken down
+               by how the photo was counted (blocks / height / assumed full) and by stack size
+               and photo resolution; box precision/recall separately for stack and block
+               (see eval/stack_block.py).
   count-only   the model or the labels have no classes (one-class `pallet` dataset, a
                count-only model whose detections are type/grade "unknown"): counting
                and box metrics only, type/grade accuracy and the confusion matrix are
@@ -35,8 +41,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from eval.common import (DEFAULT_TEST_DIR, RESULTS_DIR, dataset_label_mode, detection_to_item,  # noqa: E402
                          fmt, image_size, list_images, load_image, load_trader_counts, md_table,
-                         read_yolo_labels, trader_count_of, write_outputs)
+                         read_yolo_labels, to_dict, trader_count_of, write_outputs)
 from eval.metrics import NOT_APPLICABLE, counting_by_bucket, counting_metrics, evaluate_detections  # noqa: E402
+from eval import stack_block as sb  # noqa: E402
 from pallet_classes import CLASS_NAMES, COUNT_BUCKETS, NUM_CLASSES  # noqa: E402
 
 Predictor = Callable[[Path], list[Any]]
@@ -57,8 +64,10 @@ def load_predictions_file(path: Path) -> dict[str, list[dict]]:
         raise SystemExit(f"ERROR: {path} is not valid JSON ({e})") from e
     if isinstance(data, dict) and isinstance(data.get("images"), dict):
         data = data["images"]
-    if not isinstance(data, dict) or not all(isinstance(v, list) for v in data.values()):
-        raise SystemExit(f"ERROR: {path}: expected {{\"images\": {{\"<file name>\": [detections...]}}}}")
+    if not isinstance(data, dict) or not all(isinstance(v, list) or (isinstance(v, dict) and (
+            "stacks" in v or "detections" in v)) for v in data.values()):
+        raise SystemExit(f"ERROR: {path}: expected {{\"images\": {{\"<file name>\": [detections...]}}}} or, for a "
+                         "stack + block model, {\"<file name>\": {\"stacks\": [...], \"detections\": [...]}}")
     return data
 
 
@@ -82,12 +91,36 @@ def predictor_from_file(preds: dict[str, list[dict]], image_names: list[str]) ->
     return predict, {"missing": missing, "unknown_keys": unknown}
 
 
-def yolo_predictor(detect: Callable | None = None, allow_mock: bool = False) -> Predictor:
+def yolo_predictor(detect: Callable | None = None, allow_mock: bool = False, raw: bool = False) -> Predictor:
+    """raw: call the backend's detect_raw (detections + stacks; stack_block models)."""
     if detect is None:
-        from eval.common import backend_detect
+        from eval.common import backend_detect, backend_detect_raw
 
-        detect = backend_detect(allow_mock)
+        detect = backend_detect_raw(allow_mock) if raw else backend_detect(allow_mock)
     return lambda img: detect(load_image(img))
+
+
+def is_stack_block(label_mode: str | None, model_mode: str | None, raw_preds: list[Any]) -> tuple[bool, str]:
+    if label_mode == "stack_block":
+        return True, "stack + block labels (dataset data.yaml)"
+    if model_mode == "stack_block":
+        return True, "stack + block model"
+    if any(not isinstance(p, list) and sb.normalize_prediction(p)["stacks"] is not None for p in raw_preds):
+        return True, "predictions have stacks"
+    return False, ""
+
+
+def run_stack_block(entries: list[dict], iou_thr: float, min_conf: float, counts, reason: str, test_dir: Path) -> dict:
+    settings = sb.count_settings()
+    for e in entries:
+        e["pred"] = sb.normalize_prediction(e["raw"])
+        e["pred_counts"] = sb.predicted_counts(e["pred"], e["size"], settings, min_conf)
+    m = sb.score(entries, iou_thr, counts_given=counts is not None)
+    m.update(mode_reason=reason, min_confidence=min_conf, test_dir=str(test_dir),
+             count_settings={"full_stack_size": settings.full_stack_size, "min_blocks": settings.min_blocks,
+                             "min_block_size": settings.min_block_size,
+                             "min_block_coverage": settings.min_block_coverage})
+    return m
 
 
 # --------------------------------------------------------------------------- #
@@ -108,6 +141,12 @@ def decide_count_only(forced: bool | None, label_mode: str | None, model_mode: s
     if any(not 0 <= g["cls"] < NUM_CLASSES for gs in gts for g in gs):
         return True, "label class ids outside the 6 classes"
     return False, "6-class labels and predictions"
+
+
+def sb_detections(raw: Any) -> list:
+    """Detections of a dict/RawDetections prediction (scored as plain boxes)."""
+    d = raw if isinstance(raw, dict) else to_dict(raw)
+    return list(d.get("detections") or [])
 
 
 def run(test_dir: Path, predict: Predictor, iou_thr: float = 0.5, min_conf: float = 0.0,
@@ -132,12 +171,19 @@ def run(test_dir: Path, predict: Predictor, iou_thr: float = 0.5, min_conf: floa
         trader = trader_count_of(counts, img) if counts is not None else None
         labelled = label.exists() or counts is None
         gt = read_yolo_labels(label, w, h) if labelled else None
-        pred = [detection_to_item(d) for d in predict(img)]
-        pred = [p for p in pred if p["confidence"] >= min_conf]
-        entries.append({"image": img, "gt": gt, "pred": pred, "trader": trader})
+        entries.append({"image": img, "size": (w, h), "gt": gt, "raw": predict(img), "trader": trader})
+
+    label_mode = dataset_label_mode(test_dir)
+    stack_mode, reason = is_stack_block(label_mode, model_mode, [e["raw"] for e in entries])
+    if stack_mode and not count_only:
+        return run_stack_block(entries, iou_thr, min_conf, counts, reason, test_dir)
+    for e in entries:
+        raw = e["raw"] if isinstance(e["raw"], list) else sb_detections(e["raw"])
+        pred = [detection_to_item(d) for d in raw]
+        e["pred"] = [p for p in pred if p["confidence"] >= min_conf]
 
     labelled = [e for e in entries if e["gt"] is not None]
-    co, reason = decide_count_only(count_only, dataset_label_mode(test_dir), model_mode,
+    co, reason = decide_count_only(count_only, label_mode, model_mode,
                                    [e["pred"] for e in entries], [e["gt"] for e in labelled])
     metrics = evaluate_detections([(e["gt"], e["pred"]) for e in labelled], iou_thr, count_only=co)
     metrics["mode_reason"] = reason
@@ -180,6 +226,8 @@ def _bucket_table(by_bucket: dict, what: str) -> str:
 
 
 def to_markdown(m: dict, title: str = "Detection") -> str:
+    if m.get("mode") == "stack_block":
+        return sb.to_markdown(m, title)
     c, b, k = m["counting"], m["boxes"], m["classification"]
     count_only = m.get("mode") == "count_only"
     out = [f"### {title}", ""]
@@ -260,10 +308,11 @@ def main(argv: list[str] | None = None) -> int:
     coverage = None
     model_mode = None
     if kind == "yolo" and len(a.source) == 1:
-        predict, label = yolo_predictor(allow_mock=a.allow_mock), "yolo"
         from eval.common import backend_model_mode
 
         model_mode = backend_model_mode()
+        predict, label = yolo_predictor(allow_mock=a.allow_mock,
+                                                **({"raw": True} if model_mode == "stack_block" else {})), "yolo"
     elif kind == "predictions" and len(a.source) == 2:
         pred_path = Path(a.source[1])
         names = [p.name for p in list_images(a.test_dir / "images")] if (a.test_dir / "images").is_dir() else []

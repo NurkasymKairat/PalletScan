@@ -55,6 +55,12 @@ def backend_detect(allow_mock: bool = False) -> Callable:
     return det.detect
 
 
+def backend_detect_raw(allow_mock: bool = False) -> Callable:
+    """app.detector.detect_raw (detections + stack boxes), with the same mock guard."""
+    backend_detect(allow_mock)
+    return _backend_import("app.detector").detect_raw
+
+
 def backend_model_mode() -> str | None:
     """'count_only' / 'classified' of the backend detector, None if the backend is not importable."""
     try:
@@ -155,7 +161,7 @@ def dataset_class_names(split_dir: Path) -> list[str] | None:
 
 
 def dataset_label_mode(split_dir: Path) -> str | None:
-    """'single' / 'six' for the dataset the split belongs to, None if unknown."""
+    """'single' / 'six' / 'stack_block' for the dataset the split belongs to, None if unknown."""
     return mode_of_names(dataset_class_names(split_dir))
 
 

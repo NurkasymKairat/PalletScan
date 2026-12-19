@@ -308,7 +308,7 @@ def test_reprice_toggle_changes_totals(client, fixed_counts, monkeypatch):
     same = client.post("/api/reprice", json=_reprice_body(body))
     assert same.status_code == 200, same.text
     out = same.json()
-    assert set(out) == {"summary", "pricing", "explanation"}
+    assert set(out) == {"summary", "pricing", "explanation", "photos"}
     assert out["summary"] == body["summary"] and out["pricing"] == body["pricing"]
 
     off = client.post("/api/reprice", json=_reprice_body(body, {0: True, 1: False})).json()

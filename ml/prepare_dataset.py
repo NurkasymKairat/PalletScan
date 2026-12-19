@@ -5,14 +5,18 @@ Photos of the same pallet stack (same session) are kept in ONE split so the test
 set never contains a stack the model has already seen during training.
 
 Class modes:
-  --classes single (default)  ONE class `pallet`: every box becomes class 0, whatever the
-                              export's classes are (1 class of any name, the 6 classes, ...).
-                              The model only counts pallets.
+  --classes auto (default)    an export with exactly the two classes stack + block (aliases such as
+                              stacks/blocks/стопка/штабель/кубик/кубики, any order) -> stack_block;
+                              anything else -> single (the 6 type x grade classes too: pass
+                              --classes six to keep them). The choice and the reason are printed.
+  --classes stack_block       `0 stack`, `1 block` (remapped by name); the team's default model.
+  --classes single            ONE class `pallet`: every box becomes class 0, whatever the
+                              export's classes are. The model only counts boxes.
   --classes six               the 6 PalletScan classes (type x grade), validated/remapped.
 
 An optional `counts.csv` (columns photo,count) in the export holds the trader's true
 pallet count per photo; it is carried through to <out>/counts.csv and compared with the
-number of labelled boxes.
+labels (number of boxes; in stack_block mode the sum of the blocks of the photo's stacks).
 
 Examples
 --------
@@ -43,8 +47,8 @@ ML_DIR = Path(__file__).resolve().parent
 if str(ML_DIR) not in sys.path:
     sys.path.insert(0, str(ML_DIR))
 
-from pallet_classes import (CLASS_MODES, CLASS_NAMES, COUNT_BUCKETS, DEFAULT_CLASS_MODE,  # noqa: E402
-                           NUM_CLASSES, class_names, count_bucket)
+from pallet_classes import (BLOCK_ID, CLASS_NAMES, COUNT_BUCKETS, DEFAULT_CLASS_MODE,  # noqa: E402
+                           NUM_CLASSES, PREPARE_MODES, STACK_ID, class_names, count_bucket, stack_block_remap)
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 SPLITS = ("train", "val", "test")
@@ -446,6 +450,99 @@ def dataset_counts(root: Path, names: list[str] | None = None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# stack_block: per-photo label statistics
+# --------------------------------------------------------------------------- #
+def choose_class_mode(requested: str, export_names: list[str] | None) -> tuple[str, str]:
+    """(mode, reason) for --classes; 'auto' looks at the export's class names."""
+    if requested not in PREPARE_MODES:
+        raise SystemExit(f"ERROR: --classes must be one of {PREPARE_MODES}, got {requested!r}")
+    sb = stack_block_remap(export_names)
+    if requested == "stack_block":
+        if sb is None:
+            raise SystemExit(f"ERROR: --classes stack_block needs an export with exactly two classes, a stack and a "
+                             f"block (e.g. 'stack', 'block', 'стопка', 'кубик'); this export has {export_names}")
+        return "stack_block", "requested with --classes stack_block"
+    if requested != "auto":
+        return requested, f"requested with --classes {requested}"
+    if sb is not None:
+        return "stack_block", f"auto: the export has exactly the classes stack + block ({export_names})"
+    if export_names and sorted(export_names) == sorted(CLASS_NAMES):
+        return "single", ("auto: the export has the 6 type x grade classes; they are collapsed to one class "
+                          "'pallet' (pass --classes six to keep them)")
+    shown = export_names if export_names else "unknown, no data.yaml"
+    return "single", f"auto: export classes {shown} are not stack + block; every box becomes 'pallet'"
+
+
+def _backend_stacks():
+    backend = ML_DIR.parent / "backend"
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    from app import stacks  # pure Python: the same counting code as the server
+
+    return stacks
+
+
+def stack_block_photo(boxes: list[tuple[int, float, float, float, float]], width: int, height: int) -> dict:
+    """Label statistics of one stack_block photo: stacks, blocks per stack (assigned like the
+    server does), blocks in no stack, block sizes in pixels (shorter side), label pallet count.
+
+    `label_count` = blocks of stacks that have blocks + unassigned blocks; `countable` is False when
+    a stack has no blocks (its pallets cannot be read from the labels)."""
+    st = _backend_stacks()
+    to_px = lambda b: ((b[1] - b[3] / 2) * width, (b[2] - b[4] / 2) * height,  # noqa: E731
+                       (b[1] + b[3] / 2) * width, (b[2] + b[4] / 2) * height)
+    stacks_px = [to_px(b) for b in boxes if b[0] == STACK_ID]
+    blocks_px = [to_px(b) for b in boxes if b[0] == BLOCK_ID]
+    per, loose = st.assign_blocks(stacks_px, blocks_px)
+    per_stack = [len(p) for p in per]
+    return {"stacks": len(stacks_px), "blocks_per_stack": per_stack, "unassigned": len(loose),
+            "stacks_without_blocks": sum(n == 0 for n in per_stack),
+            "block_sizes": [round(min(b[2] - b[0], b[3] - b[1]), 1) for b in blocks_px],
+            "label_count": sum(per_stack) + len(loose), "countable": all(n > 0 for n in per_stack)}
+
+
+def _dist(values: list[float]) -> dict:
+    import statistics
+
+    if not values:
+        return {"n": 0, "min": None, "median": None, "max": None}
+    return {"n": len(values), "min": min(values), "median": statistics.median(values), "max": max(values)}
+
+
+def stack_block_table(per_split: dict[str, list[dict]]) -> str:
+    scopes = {**per_split, "all": [p for v in per_split.values() for p in v]}
+    rows = []
+    def cell(d, digits=0):
+        return "-" if d["n"] == 0 else "/".join(f"{d[k]:.{digits}f}" for k in ("min", "median", "max"))
+    stats = {}
+    for k, photos in scopes.items():
+        bps = [n for p in photos for n in p["blocks_per_stack"]]
+        stats[k] = {
+            "photos": str(len(photos)),
+            "stacks per photo (min/med/max)": cell(_dist([p["stacks"] for p in photos])),
+            "blocks per stack (min/med/max)": cell(_dist(bps)),
+            "stacks without blocks": (f"{sum(n == 0 for n in bps)} ({100 * sum(n == 0 for n in bps) / len(bps):.0f}%)"
+                                      if bps else "-"),
+            "blocks in no stack": str(sum(p["unassigned"] for p in photos)),
+            "block size px (min/med/max)": cell(_dist([s for p in photos for s in p["block_sizes"]]), 1),
+        }
+    header = ["stack_block labels"] + list(scopes)
+    for key in next(iter(stats.values())):
+        rows.append([key] + [stats[k][key] for k in scopes])
+    return _table(header, rows)
+
+
+def stack_block_summary(photos: list[dict]) -> dict:
+    bps = [n for p in photos for n in p["blocks_per_stack"]]
+    return {"photos": len(photos), "stacks_per_photo": _dist([p["stacks"] for p in photos]),
+            "blocks_per_stack": _dist(bps),
+            "stacks_without_blocks": sum(n == 0 for n in bps),
+            "stacks_without_blocks_share": (sum(n == 0 for n in bps) / len(bps)) if bps else None,
+            "blocks_in_no_stack": sum(p["unassigned"] for p in photos),
+            "block_size_px": _dist([s for p in photos for s in p["block_sizes"]])}
+
+
+# --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
 def write_data_yaml(out: Path, names: list[str] | None = None) -> Path:
@@ -463,8 +560,8 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             group_regex: str | None = DEFAULT_GROUP_REGEX, group_csv: Path | None = None,
             overwrite: bool = False, skip_invalid: bool = False, allow_unlabeled: bool = False,
             link: bool = False, classes: str = DEFAULT_CLASS_MODE, log=print) -> dict:
-    if classes not in CLASS_MODES:
-        raise SystemExit(f"ERROR: --classes must be one of {CLASS_MODES}, got {classes!r}")
+    if classes not in PREPARE_MODES:
+        raise SystemExit(f"ERROR: --classes must be one of {PREPARE_MODES}, got {classes!r}")
     src, out = src.expanduser().resolve(), out.expanduser().resolve()
     if src.is_file() and src.suffix.lower() == ".zip":
         if link:
@@ -491,19 +588,28 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             raise SystemExit(f"ERROR: {out} is not empty (use --overwrite to replace it)")
         shutil.rmtree(out)
 
-    names_out = class_names(classes)
     export_names = read_names_from_export(src)
+    classes, reason = choose_class_mode(classes, export_names)
+    log(f"Class mode: {classes} - {reason}")
+    names_out = class_names(classes)
     remap = None
-    if classes == "six":
+    if classes == "stack_block":
+        remap = stack_block_remap(export_names)
+        log(f"  remapping export classes by name: "
+            + ", ".join(f"{i} {export_names[i]!r} -> {t} {names_out[t]}" for i, t in sorted(remap.items())))
+        if all(i == t for i, t in remap.items()):
+            remap = None
+        num_classes: int | None = 2
+    elif classes == "six":
         remap = class_remap(export_names)
         if remap:
             log(f"NOTE: export class order differs from PalletScan order; remapping ids {remap}")
-        num_classes: int | None = NUM_CLASSES
+        num_classes = NUM_CLASSES
     else:
         # single: any class id of the export becomes 0 `pallet`; ids are only checked
         # against the export's own class list when it has one.
         num_classes = len(export_names) if export_names else None
-        log(f"Class mode: single - every box becomes class 0 'pallet' "
+        log(f"  every box becomes class 0 'pallet' "
             f"(export classes: {export_names if export_names else 'unknown, no data.yaml'})")
 
     counts_path = find_counts_csv(src)
@@ -594,6 +700,9 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
     manifest: dict[str, list] = {s: [] for s in SPLITS}
     counts_rows: list[tuple[str, int, str]] = []
     mismatches: list[str] = []
+    unverifiable: list[str] = []
+    sb_photos: dict[str, list[dict]] = {s: [] for s in SPLITS}
+    sb_warnings: list[str] = []
     used_count_keys: set[str] = set()
     for s in kept:
         split = group_to_split[s.group]
@@ -613,12 +722,33 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
         per_split_photo_boxes[split].append(len(boxes))
         images[split] += 1
         entry = {"image": s.image.name, "group": s.group}
+        sb = None
+        if classes == "stack_block" and s.label is not None:
+            from eval.common import image_size
+
+            sb = stack_block_photo(boxes, *image_size(s.image))
+            sb_photos[split].append(sb)
+            entry.update(stacks=sb["stacks"], blocks_per_stack=sb["blocks_per_stack"])
+            if sb["unassigned"]:
+                sb_warnings.append(f"{s.image.name}: {sb['unassigned']} block(s) whose centre is in no stack box "
+                                   "(missing stack box, or a block of a back-row stack)")
         n_trader = lookup_count(trader_counts, s.image)
         if n_trader is not None:
             entry["trader_count"] = n_trader
             counts_rows.append((s.image.name, n_trader, split))
             used_count_keys.add(clean_stem(s.image.stem))
-            if s.label is not None and n_trader != len(boxes):
+            if sb is not None:
+                if not sb["countable"]:
+                    unverifiable.append(f"{s.image.name}: {sb['stacks_without_blocks']} of {sb['stacks']} stack(s) "
+                                        f"without blocks (labels show {sb['label_count']}, trader count {n_trader})")
+                    if sb["label_count"] > n_trader:
+                        mismatches.append(f"{s.image.name}: {sb['label_count']} blocks already exceed the trader "
+                                          f"count {n_trader}")
+                elif n_trader != sb["label_count"]:
+                    mismatches.append(f"{s.image.name}: blocks per stack {sb['blocks_per_stack']}"
+                                      + (f" + {sb['unassigned']} outside stacks" if sb["unassigned"] else "")
+                                      + f" = {sb['label_count']}, trader count {n_trader}")
+            elif s.label is not None and n_trader != len(boxes):
                 mismatches.append(f"{s.image.name}: {len(boxes)} labelled boxes, trader count {n_trader}")
         manifest[split].append(entry)
     for s in SPLITS:
@@ -646,9 +776,15 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
         "boxes": {s: sum(per_split_counts[s].values()) for s in SPLITS},
         "files": manifest,
     }
+    summary["class_mode_reason"] = reason
     if classes == "six":
         summary["per_class"] = {s: {CLASS_NAMES[k]: per_split_counts[s][k] for k in range(NUM_CLASSES)}
                                 for s in SPLITS}
+    elif classes == "stack_block":
+        summary["per_class"] = {s: {n: per_split_counts[s][k] for k, n in enumerate(names_out)} for s in SPLITS}
+        summary["stack_block"] = {s: stack_block_summary(sb_photos[s]) for s in SPLITS}
+        summary["stack_block"]["all"] = stack_block_summary([p for s in SPLITS for p in sb_photos[s]])
+        summary["stack_block"]["warnings"] = sb_warnings
     else:
         summary["class_mapping"] = mapping
         summary["boxes_per_photo"] = {s: boxes_per_photo_stats(per_split_photo_boxes[s]) for s in SPLITS}
@@ -656,7 +792,7 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             [n for s in SPLITS for n in per_split_photo_boxes[s]])
     if counts_path:
         summary["trader_counts"] = {"file": str(counts_path), "photos": len(counts_rows),
-                                    "label_mismatches": mismatches}
+                                    "label_mismatches": mismatches, "not_verifiable": unverifiable}
     (out / "splits.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     yaml_path = write_data_yaml(out, names_out)
 
@@ -668,11 +804,28 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
         log("")
         for w in imbalance_warnings(per_split_counts):
             log(f"WARNING: {w}")
+    elif classes == "stack_block":
+        log(stack_block_table(sb_photos))
+        allb = summary["stack_block"]["all"]
+        if allb["stacks_without_blocks"]:
+            log(f"NOTE: {allb['stacks_without_blocks']} stack(s) have no blocks (far/small stacks): the server "
+                "estimates them by height; their true count can only be checked with counts.csv.")
+        for w in sb_warnings[:20]:
+            log(f"WARNING: {w}")
+        if len(sb_warnings) > 20:
+            log(f"  ... and {len(sb_warnings) - 20} more (see splits.json)")
     else:
         log(count_stats_table(per_split_photo_boxes))
+    if unverifiable:
+        log("")
+        log(f"NOTE: {len(unverifiable)} photo(s) with a trader count cannot be checked against the labels, because "
+            "some stacks have no blocks (estimated stacks):")
+        for m in unverifiable[:10]:
+            log(f"  {m}")
     if mismatches:
         log("")
-        log(f"WARNING: {len(mismatches)} photo(s) where the number of labelled boxes differs from the trader "
+        what = ("the blocks of the stacks" if classes == "stack_block" else "the number of labelled boxes")
+        log(f"WARNING: {len(mismatches)} photo(s) where {what} differs from the trader "
             "count (check for missed or extra boxes):")
         for m in mismatches[:20]:
             log(f"  {m}")
@@ -691,8 +844,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--src", type=Path, required=True,
                     help="Roboflow YOLO export (unzipped folder or the .zip itself) or flat images+labels folder")
     ap.add_argument("--out", type=Path, default=ML_DIR / "datasets" / "pallets")
-    ap.add_argument("--classes", choices=CLASS_MODES, default=DEFAULT_CLASS_MODE,
-                    help="'single' (default): one class 'pallet', count only; 'six': type x grade")
+    ap.add_argument("--classes", choices=PREPARE_MODES, default=DEFAULT_CLASS_MODE,
+                    help="'auto' (default): stack_block when the export has exactly the classes stack + block, "
+                         "else single; 'stack_block'; 'single': one class 'pallet'; 'six': type x grade")
     ap.add_argument("--val", type=float, default=0.15, help="fraction of photos for val (default 0.15)")
     ap.add_argument("--test", type=float, default=0.15, help="fraction of photos for test (default 0.15)")
     ap.add_argument("--seed", type=int, default=42)

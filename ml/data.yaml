@@ -3,16 +3,20 @@
 # absolute path before training. prepare_dataset.py also writes a copy with an
 # absolute path to ml/datasets/pallets/data.yaml (handy in Colab); train.py takes
 # the class names from that copy, so a dataset prepared with `--classes six` trains
-# the 6-class model without editing this file.
+# the 6-class or one-class model without editing this file.
 path: ml/datasets/pallets
 train: train/images
 val: val/images
 test: test/images
 
-# Default: ONE class - the model only counts pallets (type and grade come later).
-nc: 1
+# Default: stack + edge block. 0 stack = one box per front-row stack, 1 block = one box per
+# edge block on one vertical edge of a stack (one block per pallet). Fixed order; the backend
+# maps the classes by name.
+nc: 2
 names:
-  0: pallet
+  0: stack
+  1: block
+# One-class mode (prepare_dataset.py --classes single): 0 pallet, the model only counts boxes.
 # 6-class mode (prepare_dataset.py --classes six), fixed order - must match
 # backend/app/detector.py, never reorder:
 #   0 euro_grade_1, 1 euro_grade_2, 2 euro_needs_repair,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,9 @@ _DEFAULT_IMPLAUSIBLE_RATIO = 10.0
 # Hard limits for values coming from listings (LLM or regex).
 MAX_CLAIMED_QUANTITY = 1_000_000
 MAX_SELLER_PRICE = 1e11
+
+
+DEFAULT_FULL_STACK_SIZE = 20
 
 
 class PriceTableError(ValueError):
@@ -100,7 +104,13 @@ def _validate_table(raw: Any, source: str = "price table") -> dict:
             "settings.implausible_ratio", minimum=1,
         ),
         "exchange_rates": {},
+        # stack_block model: pallets assumed in a stack that could not be counted by blocks or
+        # estimated from another stack of the same photo (weak last resort).
+        "full_stack_size": int(_number(user.get("full_stack_size", DEFAULT_FULL_STACK_SIZE),
+                                       "settings.full_stack_size", minimum=1)),
     }
+    if settings["full_stack_size"] > 500:
+        raise PriceTableError(f"{source}: settings.full_stack_size must be at most 500")
     rates = user.get("exchange_rates") or {}
     if not isinstance(rates, dict):
         raise PriceTableError(f"{source}: settings.exchange_rates must be a mapping CODE: rate")
@@ -159,10 +169,24 @@ def _unit_price(table: dict, ptype: str, grade: str) -> int:
         raise PriceTableError(f"price table has no price for {ptype}/{grade}") from None
 
 
-def summarize(detections: list[Detection], price_table: dict | None = None) -> Summary:
-    """Count detections per type x grade and attach unit prices."""
+def class_counts(items) -> Counter:
+    """Pallets per (type, grade): from detections (one per pallet) or an already counted mapping
+    such as {("unknown", "unknown"): 80} (stack_block model: counts come from stacks)."""
+    if isinstance(items, Mapping):
+        return Counter({k: int(v) for k, v in items.items() if int(v) > 0})
+    return Counter((d.type, d.grade) for d in items)
+
+
+def full_stack_size(table: dict) -> int:
+    return int((table.get("settings") or {}).get("full_stack_size", DEFAULT_FULL_STACK_SIZE))
+
+
+def summarize(detections, price_table: dict | None = None) -> Summary:
+    """Count pallets per type x grade and attach unit prices.
+
+    `detections`: a list of detections (one per pallet) or a mapping (type, grade) -> count."""
     table = price_table if price_table is not None else load_price_table()
-    counts = Counter((d.type, d.grade) for d in detections)
+    counts = class_counts(detections)
     by_class: list[ClassSummary] = []
     # Stable order: the YOLO class order, then unsorted pallets (count-only model).
     keys = [(t, g) for t in config.PALLET_TYPES for g in config.PALLET_GRADES]
@@ -214,7 +238,7 @@ def where_detected(n_photos: int) -> str:
 
 
 def price_lot(
-    detections: list[Detection],
+    detections,
     listing: Listing | None = None,
     price_table: dict | None = None,
     *,

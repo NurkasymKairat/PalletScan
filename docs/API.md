@@ -9,10 +9,10 @@ Errors are JSON `{"detail": "..."}` with a readable string: `413` too large, `41
 ```json
 {"status": "ok", "detector": "yolo", "llm_provider": "openai", "model_mode": "count_only"}
 ```
-`detector` is `yolo` or `mock`; `llm_provider` is `openai`, `anthropic` or `none`; `model_mode` is the same value as `meta.model_mode` in `/api/analyze` (see below).
+`detector` is `yolo` or `mock`; `llm_provider` is `openai`, `anthropic` or `none`; `model_mode` (`classified`, `count_only` or `stack_block`) is the same value as `meta.model_mode` in `/api/analyze` (see below).
 
 ## GET /api/prices
-Returns the price table from `backend/data/prices.yaml` as JSON: `currency`, `prices` (type -> grade -> unit price), `unsorted_price` (flat price per unsorted pallet, used by a count-only model; `null` when not set) and `settings`.
+Returns the price table from `backend/data/prices.yaml` as JSON: `currency`, `prices` (type -> grade -> unit price), `unsorted_price` (flat price per unsorted pallet, used by count-only and stack + block models; `null` when not set) and `settings` (including `full_stack_size`, default 20, see the stack + block model).
 
 ## POST /api/analyze
 `multipart/form-data`:
@@ -68,15 +68,43 @@ The first trained model only counts pallets (one class `pallet`); type and grade
 - `pricing.suggested_price` = `N * P`; `pricing.notes` starts (after the photo notes) with a note that the model only counts pallets and the price assumes the flat unsorted price, e.g. `"The model only counts pallets; it does not recognise type or grade. The price assumes the flat price for unsorted pallets, 2 200 KZT per pallet."`;
 - verdict, quantity mismatch and all other rules are unchanged.
 
-`model_mode` is `"classified"` for the 6-class model (type x grade as before). The mock detector reports `"classified"` (random classes) unless the server runs with `PALLET_MOCK_MODE=count_only`, in which case it returns the same boxes as `unknown`/`unknown` and reports `"count_only"` (for frontend testing).
+`model_mode` is `"classified"` for the 6-class model (type x grade as before). The mock detector reports `"classified"` (random classes) unless the server runs with `PALLET_MOCK_MODE=count_only`, in which case it returns the same boxes as `unknown`/`unknown` and reports `"count_only"`, or `PALLET_MOCK_MODE=stack_block` (see below) (for frontend testing).
 
 If `unsorted_price` is missing from `prices.yaml`, the 6-class path works as before; a server whose loaded model is count-only (or `PALLET_MOCK_MODE=count_only`) refuses to start with a clear error, and pricing `unknown` detections (e.g. via `/api/reprice`) returns `503` naming `unsorted_price`.
+
+### Stack + block model (`meta.model_mode == "stack_block"`)
+The team's default model. Used pallets are stacked in nested pairs, so one box per pallet does not work; the model finds one box per front-row **stack** and one small box per **edge block** on one vertical edge of the stack. Every pallet has exactly one block on that edge, so blocks on the edge = pallets in the stack (seen from the long face the blocks of a pair zigzag; from the short face they sit right on top of each other). Then:
+- `photos[i].detections` are the BLOCK detections (`type`/`grade` both `unknown`, ids unique across the lot, ordered stack by stack, top to bottom, blocks outside every stack last);
+- each photo has `stacks` (in the other modes the key is absent):
+```json
+"stacks": [
+  {"id": 1, "box": {"x1": 40, "y1": 60, "x2": 420, "y2": 900}, "confidence": 0.93, "count": 20,
+   "method": "blocks", "estimated": false, "block_ids": [1, 2, 3, "...", 20]},
+  {"id": 2, "box": {"x1": 460, "y1": 300, "x2": 640, "y2": 700}, "confidence": 0.81, "count": 19,
+   "method": "height", "estimated": true, "block_ids": []},
+  {"id": 3, "box": null, "confidence": null, "count": 2, "method": "blocks", "estimated": false,
+   "block_ids": [21, 22], "unassigned": true}
+]
+```
+  - `id` is unique across the lot (1.. over the photos in order); stacks of a photo are ordered left to right; `block_ids` are the ids (from `detections`) of the blocks that were COUNTED for that stack: the blocks of one edge. A detection that is in no stack's `block_ids` is a block of another edge or a middle block of a stack; it is shown but not counted.
+  - The last entry with `"unassigned": true` (only when present; `box` and `confidence` are `null`) holds blocks whose centre is in no stack box (the model probably missed a stack box); they are counted as pallets and a note says so. Normal stacks have no `unassigned` key.
+  - `photos[i].count` = sum of the photo's stack counts (unassigned entry included); `summary.total` = sum over included photos; `summary.by_class` is the single `unknown`/`unknown` row priced at `unsorted_price`, exactly as for the count-only model (same "only counts pallets" note).
+- **How a stack is counted** (`backend/app/stacks.py`, the same function the ML evaluation uses):
+  1. a block belongs to the stack whose box contains the block centre (if several, the smallest box). Only ONE edge per stack is counted: the stack's blocks are grouped into vertical columns (a new column where the gap between block centres is more than the median block width; the zigzag of a nested pair stays in one column) and the column with the most blocks is counted. The model easily finds the blocks of the other edge and the middle blocks too, since they look alike; this keeps one count per pallet;
+  2. `method: "blocks"` - the counted edge has at least `PALLET_MIN_STACK_BLOCKS` (default 2) blocks, their median size (shorter side) is at least `PALLET_MIN_BLOCK_SIZE` (default 0.006) x the photo's longer side (about 8 px at the 1280 px inference size), and they span at least `PALLET_MIN_BLOCK_COVERAGE` (default 0.6) of the stack box's height (a far stack whose upper blocks were missed is not trusted): count = number of blocks;
+  3. `method: "height"` - otherwise, when at least one stack of the SAME photo was counted by blocks: count = that stack's count x (this stack's size / its size), median over all such stacks. If the bottoms of the two stack boxes are level (within 20 % of the reference's height) they stand at about the same distance and the ratio of box heights is used; otherwise the farther stack looks smaller and height/width of the boxes is compared (height/width does not change with distance, but it does change with which face of the stack is visible). Never fewer than the blocks seen on that stack;
+  4. `method: "default"` - no stack of the photo could be counted by blocks: count = `settings.full_stack_size` from `prices.yaml` (default 20, the trader's yard convention; truck loads are 25). This is an assumption, the weakest case: `pricing.notes` says "ASSUMPTION, check it" and asks the user to correct it.
+  - `estimated` is `true` for `height` and `default`. `pricing.notes` lists the estimated stacks with their counts (and the user-set ones, `method: "manual"`), after the photo notes.
+  - Measured error of `height` on synthetic perspective (pinhole camera, flat floor, rows of 2-4 stacks, 20 pallets per full stack, stacks with the long or the short face towards the camera, camera pitch +-10 degrees; the nearest stack counted by blocks; `backend/tests/test_stack_block.py`): mean absolute error 0.8 pallets (90 % within 2) when the row is roughly parallel to the photo (turned 0-10 degrees), 2.9 (90 % within 5) at 10-30 degrees, 4.0 (90 % within 6) at 30-70 degrees. Nothing measured on a single 2D box is truly distance- and orientation-invariant; a stack cut off by the photo edge is underestimated or overestimated. Prefer photos where every stack's edge blocks are visible, or correct the count.
+- The user can correct any stack's count in the UI; the corrected stack is sent to `POST /api/reprice` with `method: "manual"`.
+- A server with a stack_block model (or `PALLET_MOCK_MODE=stack_block`) needs `unsorted_price`, like a count-only model.
+- Mock: `PALLET_MOCK_MODE=stack_block` returns 2-4 stacks per photo receding in perspective, the near ones with zigzag edge blocks, the far ones without (estimated by height); about one photo in five has no blocks at all (`default`). Deterministic per image.
 
 ### Photos
 - `photos[i].index` is the 0-based position in the upload order; `filename` is the uploaded file name without any directory part (`photoN` if the client sent none).
 - `photos[i].image` is the size after EXIF rotation; boxes are absolute pixels in that photo.
 - Detection `id`s are unique across the whole lot: the first photo has `1..n0`, the second continues at `n0+1`, and so on.
-- `count` = number of detections of that photo (included or not).
+- `count` = number of detections of that photo (included or not); in stack_block mode the sum of the photo's stack counts.
 - `included`: whether the photo is counted in `summary` and `pricing`. `false` only for duplicates in this response; the UI lets the user toggle any photo and re-prices with `POST /api/reprice`.
 - `duplicate_of`: index of the earlier photo this one is a copy of (the same file uploaded twice, or a re-encoded/resized copy), else `null`. Duplicates are detected (so they can be turned back on) but `included` is `false`, and `pricing.notes` says which photo was excluded and why. Detection is a perceptual hash (`backend/app/dedup.py`), so it does NOT recognise the same stack photographed from another angle - that is left to the user.
 - When more than one photo is included, `pricing.notes` says that counts are summed assuming each photo shows different pallets.
@@ -100,7 +128,7 @@ If `unsorted_price` is missing from `prices.yaml`, the 6-class path works as bef
 - `meta.detector == "mock"` means no trained weights are loaded and the detections are not real.
 
 ## POST /api/reprice
-Re-computes `summary`, `pricing` and `explanation` after the user turns photos on or off, without re-uploading photos, re-running detection or calling the LLM. Deterministic: the explanation is the template text, and every price comes from `prices.yaml` on the server.
+Re-computes `summary`, `pricing` and `explanation` after the user turns photos on or off (or corrects a stack count), without re-uploading photos, re-running detection or calling the LLM. Deterministic: the explanation is the template text, and every price comes from `prices.yaml` on the server.
 
 `application/json`:
 ```json
@@ -115,6 +143,7 @@ Re-computes `summary`, `pricing` and `explanation` after the user turns photos o
 }
 ```
 - `photos`: 1..10 items, `index` an integer 0..9, unique; `included` a JSON boolean; `detections` as returned by `/api/analyze` for that photo. At most 2000 detections in total.
+- `stacks` (optional, stack_block mode): the photo's `stacks` as returned by `/api/analyze`, with any count the user changed and its `method` set to `"manual"`. When a photo has a non-empty `stacks` list, its count is the sum of these stack counts (the server trusts the counts, never prices); otherwise (absent, `null` or `[]`) the count is the number of `detections`, as before. Each stack: `id` integer 0..1000000, unique across the request; `count` integer 0..500; `method` `blocks`|`height`|`default`|`manual`; optional `unassigned` boolean. Other keys (`box`, `confidence`, `estimated`, `block_ids`) are ignored; `estimated` is derived from `method`. At most 60 stacks per photo. The notes about estimated / user-set / unassigned stacks are rebuilt from these fields, so re-pricing an unchanged `/api/analyze` result gives the same `summary`, `pricing` and `explanation`.
 - `listing`: the `listing` object from the `/api/analyze` response, or `null`/omitted. Its fields are optional; `claimed_quantity` and `seller_price` are non-negative integers or `null`, `city` at most 200 characters, `currency` at most 10 characters.
 - Each detection: `type`/`grade` from the enums above (including `unknown`; type and grade must be both `unknown` or both known, otherwise `422`), `confidence` in 0..1, `box` with finite coordinates in 0..100000 and `x1 < x2`, `y1 < y2`; `id` a non-negative integer.
 - Extra keys inside photo and detection objects are ignored, so the photo objects from `/api/analyze` may be sent back as they are with `included` changed (their `count`, `image`, `filename`, `duplicate_of` are not used). Any client-sent price, count or summary is never used: everything is recomputed. Unknown top-level keys and unknown `listing` keys are rejected.
@@ -122,11 +151,14 @@ Re-computes `summary`, `pricing` and `explanation` after the user turns photos o
 
 Response (same shapes as in `/api/analyze`):
 ```json
-{"summary": {"total": 12, "by_class": ["..."]}, "pricing": {"...": "..."}, "explanation": "..."}
+{"summary": {"total": 12, "by_class": ["..."]}, "pricing": {"...": "..."}, "explanation": "...",
+ "photos": [{"index": 0, "count": 12}, {"index": 1, "count": 0}]}
 ```
+`photos` has every photo of the request (included or not) with the pallet count the server computed for it, sorted by `index`.
 `pricing.notes` lists excluded photos (`"Excluded from the totals: photo 2."`, 1-based) and, with several included photos, the summing note. With no photo included, `summary.total` is 0, `suggested_price` is 0 and the notes say so.
 
 ## Class order of the YOLO model
-- Count-only model (default): one class, `0 pallet`. Any single class name is accepted (`pallet`, `Pallets`, `паллета`, ... silently; an unexpected name with a warning in the server log).
+- Stack + block model (default): two classes, `0 stack`, `1 block`, mapped by NAME (any order in the weights). Accepted names (case-insensitive, `_`/`-` = space): stack - `stack`, `stacks`, `pallet stack`, `стопка`, `стопки`, `штабель`, `штабели`, `штабеля`; block - `block`, `blocks`, `edge block`, `pallet block`, `кубик`, `кубики`, `блок`, `блоки`, `шашка`, `шашки`. Inference uses the image size recorded by `ml/train.py` in `models/pallet.json` (`imgsz`, 1280 by default for this model; env `PALLET_IMGSZ` overrides) and class-agnostic NMS with up to 1000 boxes per photo; NMS compares IoU, so a small block inside a big stack box is never suppressed by it (checked with real Ultralytics, also for touching blocks of the short face).
+- Count-only model: one class, `0 pallet`. A one-class model named like a block (`block`, `кубик`, ...) is also count-only (count = boxes). Any single class name is accepted (`pallet`, `Pallets`, `паллета`, ... silently; an unexpected name with a warning in the server log).
 - Classified model: `0 euro_grade_1, 1 euro_grade_2, 2 euro_needs_repair, 3 standard_grade_1, 4 standard_grade_2, 5 standard_needs_repair`.
 - Weights with several classes that are not these (e.g. stock COCO `yolo11n.pt`) are rejected; the server then uses the mock detector.

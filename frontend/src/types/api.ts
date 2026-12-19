@@ -6,9 +6,17 @@ export type PalletType = 'euro' | 'standard' | 'unknown';
 export type PalletGrade = 'grade_1' | 'grade_2' | 'needs_repair' | 'unknown';
 /**
  * `count_only`: the model only counts pallets (every detection is unknown/unknown and pricing
- * uses one flat per-pallet price); `classified`: type and grade per pallet.
+ * uses one flat per-pallet price); `classified`: type and grade per pallet; `stack_block`: the
+ * model finds stacks and the corner blocks on their edge (one block per pallet), each stack is
+ * counted by its blocks or estimated, and priced like `count_only`.
  */
-export type ModelMode = 'count_only' | 'classified';
+export type ModelMode = 'count_only' | 'classified' | 'stack_block';
+
+/**
+ * How a stack's count was obtained: `blocks` = counted block by block, `height` = estimated
+ * from the stack height, `default` = assumed a full stack, `manual` = set by the user.
+ */
+export type StackMethod = 'blocks' | 'height' | 'default' | 'manual';
 export type Verdict = 'good_deal' | 'fair' | 'overpriced' | 'unknown';
 export type DetectorKind = 'yolo' | 'mock';
 export type LlmProvider = 'openai' | 'anthropic' | 'none';
@@ -26,6 +34,23 @@ export interface Detection {
   type: PalletType;
   grade: PalletGrade;
   confidence: number;
+}
+
+/** One stack of a photo in `stack_block` mode (`photos[i].stacks`). */
+export interface Stack {
+  /** Unique across the lot. */
+  id: number;
+  /** `null` for the unassigned group. */
+  box: Box | null;
+  confidence: number | null;
+  count: number;
+  method: StackMethod;
+  /** The count is an estimate (far stack, too small to count block by block). */
+  estimated: boolean;
+  /** Ids of this photo's block detections that belong to the stack. */
+  block_ids: number[];
+  /** Groups blocks found outside any stack box; its `box` is null. */
+  unassigned?: true;
 }
 
 export interface ImageInfo {
@@ -88,6 +113,11 @@ export interface PhotoResult {
   included: boolean;
   /** Index of the photo this one looks like a near-duplicate of (then `included` is false). */
   duplicate_of: number | null;
+  /**
+   * `stack_block` mode only: the stacks of this photo; `detections` are then the edge blocks
+   * and `count` is the sum of the stack counts.
+   */
+  stacks?: Stack[];
 }
 
 export interface AnalyzeResponse {
@@ -106,7 +136,7 @@ export interface AnalyzeResponse {
 
 /** POST /api/reprice request: recompute summary/pricing for a new set of included photos. */
 export interface RepriceRequest {
-  photos: { index: number; included: boolean; detections: Detection[] }[];
+  photos: { index: number; included: boolean; detections: Detection[]; stacks?: Stack[] }[];
   listing: Listing | null;
 }
 
@@ -114,6 +144,8 @@ export interface RepriceResponse {
   summary: Summary;
   pricing: PricingResult;
   explanation: string;
+  /** `stack_block` mode: the recomputed count of every photo. */
+  photos?: { index: number; count: number }[];
 }
 
 export interface HealthResponse {

@@ -11,7 +11,8 @@ Examples
     python ml/eval/run_all.py --count-only        # force count-only scoring
 
 Count-only scoring is chosen automatically when the backend model is count-only or the
-test split's dataset has one class; <test-dir>/../counts.csv (trader counts) is used
+test split's dataset has one class; stack_block scoring (server stack counting) when the model
+or the dataset is stack + block; <test-dir>/../counts.csv (trader counts) is used
 automatically when present.
 """
 from __future__ import annotations
@@ -60,7 +61,7 @@ def model_info() -> str:
     args = info.get("args", {})
     mode = info.get("model_mode") or "classified"
     return (f"Model: `{args.get('model', '?')}` fine-tuned {info.get('created', '?')}, "
-            f"{args.get('epochs', '?')} epochs, imgsz {args.get('imgsz', '?')}, "
+            f"{args.get('epochs', '?')} epochs, imgsz {info.get('imgsz') or args.get('imgsz', '?')}, "
             f"{mode} ({', '.join(info.get('classes') or [])}); val metrics {vm}")
 
 
@@ -87,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     from eval.common import backend_model_mode
 
     model_mode = backend_model_mode()
-    count_only = a.count_only or model_mode == "count_only" or dataset_label_mode(a.test_dir) == "single"
+    label_mode = dataset_label_mode(a.test_dir)
+    stack_block = not a.count_only and (model_mode == "stack_block" or label_mode == "stack_block")
+    count_only = a.count_only or model_mode == "count_only" or label_mode == "single"
     counts_path = a.counts or eval_detection.default_counts_path(a.test_dir)
     counts = None
     if a.counts or counts_path.is_file():
@@ -104,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     for src in sources:
         def det(src=src):
             if src[0] == "yolo":
-                predict, label, cov = eval_detection.yolo_predictor(allow_mock=a.allow_mock), "yolo", None
+                predict, label, cov = eval_detection.yolo_predictor(
+                    allow_mock=a.allow_mock, **({"raw": True} if model_mode == "stack_block" else {})), "yolo", None
             elif src[0] == "predictions" and len(src) == 2:
                 names = [p.name for p in sorted((a.test_dir / "images").glob("*"))]
                 predict, cov = eval_detection.predictor_from_file(
@@ -140,19 +144,20 @@ def main(argv: list[str] | None = None) -> int:
     # ---- pricing
     def prc():
         data = (a.lots or eval_pricing.default_data_path()).resolve()
-        from eval.common import (backend_detect, backend_detection_factory, backend_extract_listing,
-                                 backend_price_lot)
+        from eval.common import (backend_detect, backend_detect_raw, backend_detection_factory,
+                                 backend_extract_listing, backend_price_lot)
 
         detect = None
         if not a.no_vision:
             try:
-                detect = backend_detect(a.allow_mock)
+                detect = (backend_detect_raw if model_mode == "stack_block" else backend_detect)(a.allow_mock)
             except SystemExit as e:  # mock detector: still report the ground-truth-labels row
                 print(f"[Pricing] vision row skipped: {e}", file=sys.stderr)
         m = eval_pricing.run(read_jsonl(data), data.parent, detect=detect,
                              extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
                              detection_factory=backend_detection_factory(),
-                             dedup=eval_pricing.backend_dedup(), count_only=count_only)
+                             dedup=eval_pricing.backend_dedup(), count_only=count_only,
+                             stack_block=stack_block)
         m["data"] = str(data)
         title = "Pricing" + (" (SYNTHETIC example data)" if "example" in data.name else "")
         md = eval_pricing.to_markdown(m, title)

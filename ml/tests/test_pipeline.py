@@ -139,13 +139,42 @@ def _synthetic_export(root: Path, n_stacks=6, photos=2):
     return root
 
 
-@pytest.mark.parametrize("classes", ["single", "six"])
+def _synthetic_stack_block_export(root: Path, n_stacks=6, photos=2):
+    """One stack per photo with zigzag edge blocks; classes named like a Roboflow export: kubik, stopka."""
+    (root).mkdir(parents=True, exist_ok=True)
+    (root / "data.yaml").write_text(json.dumps({"nc": 2, "names": ["кубик", "стопка"]}))
+    for s in range(n_stacks):
+        sub = root / ("train" if s < 4 else "valid")
+        (sub / "images").mkdir(parents=True, exist_ok=True)
+        (sub / "labels").mkdir(parents=True, exist_ok=True)
+        for p in range(photos):
+            im = Image.new("RGB", (160, 120), (150, 150, 150))
+            d = ImageDraw.Draw(im)
+            x1, x2, top, bottom = 30 + p * 5, 120 + p * 5, 20, 110
+            d.rectangle([x1, top, x2, bottom], fill=COLORS[s % 6])
+            lines = [f"1 {(x1 + x2) / 2 / 160:.5f} {(top + bottom) / 2 / 120:.5f} {(x2 - x1) / 160:.5f} {(bottom - top) / 120:.5f}"]
+            n, ph = 6, (bottom - top) / 6
+            for k in range(n):
+                bx = x1 + (3 if k % 2 else 0)
+                y2 = bottom - k * ph
+                d.rectangle([bx, y2 - ph + 1, bx + 8, y2], fill=(40, 30, 20))
+                lines.append(f"0 {(bx + 4) / 160:.5f} {(y2 - ph / 2) / 120:.5f} {8 / 160:.5f} {(ph - 1) / 120:.5f}")
+            im.save(sub / "images" / f"stack{s:02d}_{p + 1:02d}.jpg")
+            (sub / "labels" / f"stack{s:02d}_{p + 1:02d}.txt").write_text("\n".join(lines) + "\n")
+    return root
+
+
+@pytest.mark.parametrize("classes", ["single", "six", "stack_block"])
 def test_real_train_and_backend_inference(tmp_path, monkeypatch, classes):
     pytest.importorskip("ultralytics")
     pytest.importorskip("pydantic")
-    src = _synthetic_export(tmp_path / "rf")
+    if classes == "stack_block":
+        src = _synthetic_stack_block_export(tmp_path / "rf")
+    else:
+        src = _synthetic_export(tmp_path / "rf")
     ds = tmp_path / "ds"
-    pdset.prepare(src, ds, val=0.2, test=0.2, seed=0, classes=classes, log=lambda *_: None)
+    pdset.prepare(src, ds, val=0.2, test=0.2, seed=0, classes="auto" if classes == "stack_block" else classes,
+                  log=lambda *_: None)
     out = tmp_path / "models" / "pallet.pt"
     monkeypatch.chdir(tmp_path)
     # yaml = from scratch: no network needed
@@ -154,9 +183,9 @@ def test_real_train_and_backend_inference(tmp_path, monkeypatch, classes):
                      "--name", "t", "--out", str(out)])
     assert rc == 0 and out.is_file()
     side = json.loads(out.with_suffix(".json").read_text())
-    expected = ["pallet"] if classes == "single" else pdset.CLASS_NAMES
-    assert side["classes"] == expected and "mAP50" in side["val_metrics"]
-    assert side["model_mode"] == ("count_only" if classes == "single" else "classified")
+    expected = {"single": ["pallet"], "six": pdset.CLASS_NAMES, "stack_block": ["stack", "block"]}[classes]
+    assert side["classes"] == expected and "mAP50" in side["val_metrics"] and side["imgsz"] == 64
+    assert side["model_mode"] == {"single": "count_only", "six": "classified", "stack_block": "stack_block"}[classes]
     assert not list(tmp_path.glob("*.pt"))  # nothing dropped into the working directory
 
     backend = Path(__file__).resolve().parents[2] / "backend"
@@ -171,10 +200,13 @@ def test_real_train_and_backend_inference(tmp_path, monkeypatch, classes):
         assert info["detector"] == "yolo" and info["class_names"] == expected
         assert info["model_mode"] == side["model_mode"]
         img = Image.open(next((ds / "train" / "images").iterdir())).convert("RGB")
-        dets = detector.detect(img)  # 1 epoch from scratch: only the contract is checked, not quality
+        raw = detector.detect_raw(img)  # 1 epoch from scratch: only the contract is checked, not quality
+        dets = raw.detections
+        assert (raw.stacks is not None) == (classes == "stack_block")
+        assert detector.inference_imgsz() == 64  # from the sidecar
         for d in dets:
             assert 0 <= d.box.x1 < d.box.x2 <= img.width and 0 <= d.box.y1 < d.box.y2 <= img.height
-            if classes == "single":
+            if classes in ("single", "stack_block"):
                 assert (d.type, d.grade) == ("unknown", "unknown")
             else:
                 assert f"{d.type}_{d.grade}" in config.CLASS_NAMES

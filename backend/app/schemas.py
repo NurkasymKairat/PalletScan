@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer,
+                      model_validator)
 
 from . import config
 
@@ -12,7 +13,11 @@ from . import config
 PalletType = Literal["euro", "standard", "unknown"]
 PalletGrade = Literal["grade_1", "grade_2", "needs_repair", "unknown"]
 Verdict = Literal["good_deal", "fair", "overpriced", "unknown"]
-ModelMode = Literal["count_only", "classified"]
+ModelMode = Literal["count_only", "classified", "stack_block"]
+# How a stack's pallet count was obtained (stack_block model). height/default are estimates.
+StackMethod = Literal["blocks", "height", "default", "manual"]
+MAX_STACK_COUNT = 500
+MAX_STACKS_PER_PHOTO = 60
 
 
 def _check_type_grade(ptype: str, grade: str) -> None:
@@ -90,6 +95,27 @@ class Meta(BaseModel):
     model_mode: ModelMode
 
 
+class StackResult(BaseModel):
+    """One counted stack (stack_block model), or the pseudo-entry for blocks outside every stack
+    (`unassigned: true`, `box`/`confidence` null). `block_ids` are detection ids of the lot."""
+
+    id: int
+    box: Box | None
+    confidence: float | None
+    count: int
+    method: StackMethod
+    estimated: bool
+    block_ids: list[int]
+    unassigned: bool = False
+
+    @model_serializer(mode="wrap")
+    def _drop_false_unassigned(self, handler):
+        data = handler(self)
+        if not data.get("unassigned"):
+            data.pop("unassigned", None)
+        return data
+
+
 class PhotoResult(BaseModel):
     """One uploaded photo of a lot. Detection ids are unique across the whole lot."""
 
@@ -100,6 +126,15 @@ class PhotoResult(BaseModel):
     count: int
     included: bool
     duplicate_of: int | None = None
+    # stack_block model only; absent from the JSON in the other modes.
+    stacks: list[StackResult] | None = None
+
+    @model_serializer(mode="wrap")
+    def _drop_absent_stacks(self, handler):
+        data = handler(self)
+        if data.get("stacks") is None:
+            data.pop("stacks", None)
+        return data
 
 
 class AnalyzeResponse(BaseModel):
@@ -159,12 +194,26 @@ class RepriceDetection(BaseModel):
                          grade=self.grade, confidence=self.confidence)
 
 
+class RepriceStack(BaseModel):
+    """A stack as returned by /api/analyze; only id, count, method and unassigned are used.
+    A count changed by the user is sent with method "manual"."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: StrictInt = Field(ge=0, le=1_000_000)
+    count: StrictInt = Field(ge=0, le=MAX_STACK_COUNT)
+    method: StackMethod
+    unassigned: StrictBool = False
+
+
 class RepricePhoto(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     index: StrictInt = Field(ge=0, lt=MAX_REPRICE_PHOTOS)
     included: StrictBool
     detections: list[RepriceDetection] = Field(max_length=MAX_REPRICE_DETECTIONS)
+    # stack_block: when non-empty, the photo's count is the sum of these stack counts.
+    stacks: list[RepriceStack] | None = Field(default=None, max_length=MAX_STACKS_PER_PHOTO)
 
 
 class RepriceListing(BaseModel):
@@ -193,13 +242,23 @@ class RepriceRequest(BaseModel):
         total = sum(len(p.detections) for p in self.photos)
         if total > MAX_REPRICE_DETECTIONS:
             raise ValueError(f"too many detections ({total}, max {MAX_REPRICE_DETECTIONS})")
+        ids = [s.id for p in self.photos for s in (p.stacks or [])]
+        if len(set(ids)) != len(ids):
+            raise ValueError("stack ids must be unique across the lot")
         return self
+
+
+class PhotoCount(BaseModel):
+    index: int
+    count: int
 
 
 class RepriceResponse(BaseModel):
     summary: Summary
     pricing: PricingResult
     explanation: str
+    # Per-photo pallet count (included or not), as the server counted it.
+    photos: list[PhotoCount]
 
 
 class HealthResponse(BaseModel):

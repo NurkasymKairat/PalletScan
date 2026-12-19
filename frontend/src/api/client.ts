@@ -141,15 +141,17 @@ export async function analyzeLot(
 
 /**
  * `meta.model_mode` when the backend sends a known value. Otherwise (older backend, or a value
- * this client does not know) it is inferred: `count_only` when there is at least one detection
- * and every detection has `type` and `grade` "unknown", else `classified`.
+ * this client does not know) it is inferred: `stack_block` when any photo has stacks,
+ * `count_only` when there is at least one detection and every detection has `type` and `grade`
+ * "unknown", else `classified`.
  */
 export function resolveModelMode(
   meta: Partial<Meta> | null | undefined,
-  photos: Pick<PhotoResult, 'detections'>[],
+  photos: (Pick<PhotoResult, 'detections'> & { stacks?: unknown })[],
 ): ModelMode {
   const mode = meta?.model_mode;
-  if (mode === 'count_only' || mode === 'classified') return mode;
+  if (mode === 'count_only' || mode === 'classified' || mode === 'stack_block') return mode;
+  if (photos.some((p) => Array.isArray(p.stacks) && p.stacks.length > 0)) return 'stack_block';
   const detections = photos.flatMap((p) => p.detections);
   return detections.length > 0 &&
     detections.every((d) => d.type === 'unknown' && d.grade === 'unknown')

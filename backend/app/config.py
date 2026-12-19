@@ -26,7 +26,7 @@ PALLET_GRADES = ("grade_1", "grade_2", "needs_repair")
 # A count-only (single-class) model does not see type or grade: every detection is
 # reported as type "unknown", grade "unknown" and priced at the flat unsorted price.
 UNKNOWN = "unknown"
-MODEL_MODES = ("count_only", "classified")
+MODEL_MODES = ("count_only", "classified", "stack_block")
 # Names a single-class pallet model is expected to have (compared after lower-casing and
 # turning "-"/"_" into spaces). "item" is what Ultralytics names the class when training
 # with single_cls=True. A single class with any other name is still accepted, with a
@@ -34,6 +34,20 @@ MODEL_MODES = ("count_only", "classified")
 COUNT_ONLY_CLASS_NAMES = frozenset({
     "pallet", "pallets", "wooden pallet", "wooden pallets", "wood pallet", "item",
     "паллет", "паллета", "паллеты", "палет", "палета", "палеты", "поддон", "поддоны",
+    # a one-class model of edge blocks also counts one box per pallet
+    "block", "blocks", "кубик", "кубики", "блок", "блоки", "шашка", "шашки",
+})
+
+# stack_block model: exactly two classes, mapped by name (any order in the weights), compared
+# after the same normalisation as above. 0 stack = one box per front-row stack, 1 block = one box
+# per edge block on one vertical edge of a stack (= one per pallet).
+STACK_BLOCK_CLASS_NAMES = ("stack", "block")
+STACK_CLASS_ALIASES = frozenset({
+    "stack", "stacks", "pallet stack", "pallet stacks", "стопка", "стопки", "штабель", "штабели", "штабеля",
+})
+BLOCK_CLASS_ALIASES = frozenset({
+    "block", "blocks", "edge block", "edge blocks", "pallet block", "pallet blocks",
+    "кубик", "кубики", "блок", "блоки", "шашка", "шашки",
 })
 
 # LLM defaults (overridable via env).
@@ -63,10 +77,48 @@ def model_path() -> Path:
 
 
 def mock_mode() -> str:
-    """Mode of the MOCK detector: "classified" (random classes, default) or "count_only"
-    (PALLET_MOCK_MODE=count_only: every detection unknown/unknown, for frontend testing)."""
+    """Mode of the MOCK detector: "classified" (random classes, default), "count_only"
+    (PALLET_MOCK_MODE=count_only: every detection unknown/unknown) or "stack_block"
+    (PALLET_MOCK_MODE=stack_block: stacks with edge blocks), for frontend testing."""
     value = _env("PALLET_MOCK_MODE", "classified").strip().lower().replace("-", "_")
-    return "count_only" if value == "count_only" else "classified"
+    return value if value in ("count_only", "stack_block") else "classified"
+
+
+def imgsz_override() -> int | None:
+    """PALLET_IMGSZ: inference image size; overrides the size recorded by train.py."""
+    try:
+        value = int(_env("PALLET_IMGSZ", "0"))
+    except ValueError:
+        return None
+    return value if 32 <= value <= 4096 else None
+
+
+def min_stack_blocks() -> int:
+    """PALLET_MIN_STACK_BLOCKS: blocks a stack needs to be counted block by block (default 2)."""
+    try:
+        return max(1, int(_env("PALLET_MIN_STACK_BLOCKS", "2")))
+    except ValueError:
+        return 2
+
+
+def min_block_size() -> float:
+    """PALLET_MIN_BLOCK_SIZE: median block size (shorter side) as a share of the photo's longer
+    side below which blocks are not trusted one by one (default 0.006, ~8 px at 1280 px)."""
+    try:
+        value = float(_env("PALLET_MIN_BLOCK_SIZE", "0.006"))
+    except ValueError:
+        return 0.006
+    return value if 0 <= value < 1 else 0.006
+
+
+def min_block_coverage() -> float:
+    """PALLET_MIN_BLOCK_COVERAGE: share of a stack box's height its counted blocks must span to be
+    counted block by block (default 0.6)."""
+    try:
+        value = float(_env("PALLET_MIN_BLOCK_COVERAGE", "0.6"))
+    except ValueError:
+        return 0.6
+    return value if 0 <= value <= 1 else 0.6
 
 
 def conf_threshold() -> float:

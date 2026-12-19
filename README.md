@@ -6,7 +6,7 @@ Group: Nurkassym Kairat, Tulen Nursayat — CSS4007-ENG-7.
 
 ## How it works
 
-1. **Vision model** — an Ultralytics YOLO detector fine-tuned on our own photos. The first model only **counts** pallets (one class `pallet`): every pallet is reported as type/grade `unknown` and the lot is priced at a flat price per unsorted pallet (`unsorted_price` in `backend/data/prices.yaml`). The 6-class type x grade model is still supported (`prepare_dataset.py --classes six`).
+1. **Vision model** — an Ultralytics YOLO detector fine-tuned on our own photos. The default model has two classes: `stack` (one box per front-row stack) and `block` (one box per pallet on one vertical edge of a stack). Used pallets are stacked in nested pairs, so they cannot be boxed one by one; the trader counts the corner blocks on a stack's edge, one block per pallet, and the app does the same. Stacks whose blocks are too small to count are estimated from a block-counted stack in the same photo or assumed full; estimates are flagged with "≈" and any stack's count can be corrected by hand. Lots are priced at a flat price per unsorted pallet. One-class (`count_only`) and 6-class type x grade (`classified`) models are still supported.
 2. **LLM agent with tool use** — extracts claimed quantity, city and seller price from the listing text and calls a pricing tool.
 3. **Pricing tool** — a deterministic Python function over `backend/data/prices.yaml`. The LLM never produces numbers itself.
 4. **Web app** — the photo with detection boxes, a per-class breakdown, the suggested price and a verdict on the seller's price.
@@ -103,6 +103,8 @@ Not measured yet: the model has not been trained and the test set is not labelle
 
 ## Known limitations
 
+- Far stacks are estimated, not counted: about 1 pallet off for stacks side by side and 3–4 pallets off for rows receding at 30–70° (measured on synthetic perspective, not on real photos). If no stack in a photo can be counted by blocks, every stack is assumed to be 20 high (truck loads are 25): check those numbers.
+- From the short face of a stack only one edge block per nested pair may be visible, so such stacks can be undercounted by half; this is not solved yet.
 - The first model only counts: type and grade are `unknown`, and the price uses one flat price per pallet, so the type/grade mix of the lot is not taken into account.
 - Only the front row of stacks is counted. Stacks behind it are not labelled, so YOLO treats them as background and photos with a visible back row are less reliable; shoot with no back row in frame where possible.
 - Counts from several photos are summed. Copies of the same photo are detected, but the same stack photographed from another angle is not; the user must switch such photos off or the pallets are counted twice.

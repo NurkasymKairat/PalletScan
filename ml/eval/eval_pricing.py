@@ -29,6 +29,13 @@ ground-truth boxes are pallets without type/grade (a one-class label `0` = palle
 classes of 6-class labels are ignored) and are priced at the flat unsorted price, as the
 app prices a count-only model's detections.
 
+Stack + block mode (--stack-block, or automatically when the backend model is stack_block):
+the detector's stacks and blocks are counted with the server's function (backend/app/stacks.py),
+and the label row counts the labelled stacks with the same function (blocks per stack; a
+labelled stack without blocks is estimated exactly as the server would); the lot is priced at
+the flat unsorted price per pallet. A label file that is not stack + block (a class id above 1,
+no block line, or most blocks outside every stack box) is counted as one box per pallet.
+
 Example:
     python ml/eval/eval_pricing.py --data ml/eval/data/lots.jsonl
 """
@@ -48,6 +55,38 @@ from eval.metrics import price_metrics, relative_error, within_pct  # noqa: E402
 
 TOL = 0.10
 NOMINAL_SIZE = (1000, 1000)  # used for label->box conversion when the photo is not available
+
+
+UNKNOWN_PAIR = ("unknown", "unknown")
+
+
+def stack_block_vision_count(raw: Any, size: tuple[int, int], settings) -> int:
+    from eval import stack_block as sb
+
+    return sb.predicted_counts(sb.normalize_prediction(raw), size, settings)["count"]
+
+
+def stack_block_label_count(label_path: Path, photo: Path | None, settings) -> int:
+    """Labelled stacks + blocks counted with the server's function.
+
+    A label file that is not in the stack + block format (a class id above 1, no block line at
+    all, or most "blocks" outside every "stack" box - e.g. one box per pallet or the 6 classes) is
+    counted as one box per pallet."""
+    from eval import stack_block as sb
+    from pallet_classes import BLOCK_ID, STACK_ID
+
+    w, h = image_size(photo) if photo is not None and photo.exists() else NOMINAL_SIZE
+    items = read_yolo_labels(label_path, w, h)
+    classes = {it["cls"] for it in items}
+    if items and (not classes <= {STACK_ID, BLOCK_ID} or BLOCK_ID not in classes):
+        return len(items)
+    if items:
+        lab = sb.label_counts(items)
+        if lab["unassigned"] > len(lab["blocks"]) / 2:
+            return len(items)
+    pred = {"stacks": [(it["box"], 1.0) for it in items if it["cls"] == STACK_ID],
+            "blocks": [(it["box"], 1.0) for it in items if it["cls"] == BLOCK_ID]}
+    return sb.predicted_counts(pred, (w, h), settings)["count"]
 
 
 def gt_detections(label_path: Path, photo: Path | None, factory: Callable[[dict], Any],
@@ -86,7 +125,13 @@ def _suggested(result: Any) -> float | None:
 def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_listing: Callable,
         price_lot: Callable, detection_factory: Callable[[dict], Any] = lambda d: d, tol: float = TOL,
         dedup: Callable[[list[Any]], list[int | None]] | None = None, log=print,
-        count_only: bool = False) -> dict:
+        count_only: bool = False, stack_block: bool = False, count_settings=None) -> dict:
+    """stack_block: `detect` returns detections + stacks (backend detect_raw) and `price_lot`
+    receives {("unknown", "unknown"): pallets}."""
+    if stack_block and count_settings is None:
+        from eval import stack_block as sb
+
+        count_settings = sb.count_settings()
     per_lot, vision_pairs, gt_pairs = [], [], []
     for row in rows:
         lot_id = row.get("id")
@@ -118,8 +163,14 @@ def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_li
             try:
                 if images is None:  # a photo is missing or unreadable: report it as a failure
                     images = [load_image(p) for p in photos]
-                dets = [d for im, dup in zip(images, duplicates) if dup is None for d in detect(im)]
-                res = price_lot(dets, listing)
+                if stack_block:
+                    n = sum(stack_block_vision_count(detect(im), im.size, count_settings)
+                            for im, dup in zip(images, duplicates) if dup is None)
+                    res = price_lot({UNKNOWN_PAIR: n}, listing)
+                    dets = [None] * n
+                else:
+                    dets = [d for im, dup in zip(images, duplicates) if dup is None for d in detect(im)]
+                    res = price_lot(dets, listing)
                 rec.update(vision_count=len(dets), vision_price=_suggested(res),
                            vision_verdict=to_dict(res).get("verdict"))
             except Exception as e:
@@ -132,12 +183,20 @@ def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_li
         if labels:
             try:
                 dets = []
+                n_sb = 0
                 for i, lab in enumerate(labels):
                     if i < len(duplicates) and duplicates[i] is not None:
                         continue
-                    dets += gt_detections(lab, photos[i] if i < len(photos) else None, detection_factory,
-                                          count_only)
-                res = price_lot(dets, listing)
+                    photo = photos[i] if i < len(photos) else None
+                    if stack_block:
+                        n_sb += stack_block_label_count(lab, photo, count_settings)
+                    else:
+                        dets += gt_detections(lab, photo, detection_factory, count_only)
+                if stack_block:
+                    dets = [None] * n_sb
+                    res = price_lot({UNKNOWN_PAIR: n_sb}, listing)
+                else:
+                    res = price_lot(dets, listing)
                 rec.update(gt_count=len(dets), gt_price=_suggested(res))
             except Exception as e:
                 log(f"WARNING: {lot_id}: ground-truth pricing failed ({type(e).__name__}: {e})")
@@ -146,7 +205,8 @@ def run(rows: list[dict], base_dir: Path, *, detect: Callable | None, extract_li
             rec["gt_rel_error"] = relative_error(rec["gt_price"], expert)
             rec["gt_within"] = rec["gt_price"] is not None and within_pct(rec["gt_price"], expert, tol)
         per_lot.append(rec)
-    return {"n_lots": len(rows), "tolerance": tol, "mode": "count_only" if count_only else "classified",
+    mode = "stack_block" if stack_block else ("count_only" if count_only else "classified")
+    return {"n_lots": len(rows), "tolerance": tol, "mode": mode,
             "vision": price_metrics(vision_pairs, tol), "ground_truth_labels": price_metrics(gt_pairs, tol),
             "per_lot": per_lot}
 
@@ -158,6 +218,9 @@ def to_markdown(m: dict, title: str = "Pricing") -> str:
         out += [f"Data: `{m['data']}`, lots: {m['n_lots']}", ""]
     if m.get("mode") == "count_only":
         out += ["Mode: **count-only** - every pallet (detected or labelled) is priced at the flat unsorted price.", ""]
+    elif m.get("mode") == "stack_block":
+        out += ["Mode: **stack_block** - pallets = edge blocks per stack (server counting, estimates for stacks "
+                "without blocks), priced at the flat unsorted price.", ""]
     rows = []
     for label, k in (("Photo -> detector -> price", "vision"), ("Ground-truth labels -> price", "ground_truth_labels")):
         s = m[k]
@@ -189,18 +252,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tolerance", type=float, default=TOL)
     ap.add_argument("--count-only", action="store_true",
                     help="price label boxes as unsorted pallets (auto when the backend model is count-only)")
+    ap.add_argument("--stack-block", action="store_true",
+                    help="count stacks + edge blocks (auto when the backend model is stack_block)")
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     a = ap.parse_args(argv)
     data = (a.data or default_data_path()).resolve()
-    from eval.common import (backend_detect, backend_detection_factory, backend_extract_listing,
-                             backend_model_mode, backend_price_lot)
+    from eval.common import (backend_detect, backend_detect_raw, backend_detection_factory,
+                             backend_extract_listing, backend_model_mode, backend_price_lot)
 
-    detect = None if a.no_vision else backend_detect(a.allow_mock)
-    count_only = a.count_only or backend_model_mode() == "count_only"
+    model_mode = backend_model_mode()
+    stack_block = a.stack_block or model_mode == "stack_block"
+    detect = None if a.no_vision else (backend_detect_raw if stack_block else backend_detect)(a.allow_mock)
+    count_only = a.count_only or model_mode == "count_only"
     metrics = run(read_jsonl(data), data.parent, detect=detect,
                   extract_listing=backend_extract_listing(), price_lot=backend_price_lot(),
                   detection_factory=backend_detection_factory(), tol=a.tolerance, dedup=backend_dedup(),
-                  count_only=count_only)
+                  count_only=count_only, stack_block=stack_block)
     metrics["data"] = str(data)
     md = to_markdown(metrics)
     write_outputs(metrics, md, a.out_dir / "pricing.json", a.out_dir / "pricing.md")

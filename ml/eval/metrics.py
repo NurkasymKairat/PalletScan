@@ -72,7 +72,8 @@ def counting_metrics(gt_counts: Sequence[int], pred_counts: Sequence[int]) -> di
         raise ValueError("gt_counts and pred_counts must have the same length")
     n = len(gt_counts)
     if n == 0:
-        return {"n_images": 0, "mae": None, "exact_rate": None, "bias": None, "mape": None}
+        return {"n_images": 0, "mae": None, "exact_rate": None, "within_1_rate": None, "within_10pct_rate": None,
+                "bias": None, "mape": None}
     diffs = [p - g for g, p in zip(gt_counts, pred_counts)]
     pct = [abs(d) / g for d, g in zip(diffs, gt_counts) if g > 0]
     return {
@@ -80,6 +81,7 @@ def counting_metrics(gt_counts: Sequence[int], pred_counts: Sequence[int]) -> di
         "mae": sum(abs(d) for d in diffs) / n,
         "exact_rate": sum(d == 0 for d in diffs) / n,
         "within_1_rate": sum(abs(d) <= 1 for d in diffs) / n,
+        "within_10pct_rate": sum(abs(d) <= 0.1 * g + 1e-9 for d, g in zip(diffs, gt_counts)) / n,
         "bias": sum(diffs) / n,
         "mape": (sum(pct) / len(pct)) if pct else None,
     }

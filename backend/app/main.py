@@ -15,9 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import agent, config, dedup, detector, lot, pricing
-from .schemas import (AnalyzeResponse, HealthResponse, ImageInfo, Meta, PhotoResult, RepriceRequest,
-                      RepriceResponse)
+from . import agent, config, dedup, detector, lot, pricing, stacks
+from .schemas import (AnalyzeResponse, Box, HealthResponse, ImageInfo, Meta, PhotoCount, PhotoResult,
+                      RepriceRequest, RepriceResponse, StackResult)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("palletscan")
@@ -54,9 +54,10 @@ async def lifespan(_app: FastAPI):
         log.error("Cannot start: %s", exc)
         raise RuntimeError(f"Invalid price table: {exc}") from None
     # Loads the weights now (not at the first request). A count-only model needs the flat
-    # unsorted price; without it every analysis would fail, so refuse to start.
+    # unsorted price (so does a stack_block model); without it every analysis would fail, so
+    # refuse to start.
     info = detector.detector_info()
-    if info["model_mode"] == "count_only" and table.get("unsorted_price") is None:
+    if info["model_mode"] in ("count_only", "stack_block") and table.get("unsorted_price") is None:
         log.error("Cannot start: %s", pricing.MISSING_UNSORTED_PRICE)
         raise RuntimeError(f"Invalid price table: {pricing.MISSING_UNSORTED_PRICE}")
     log.info(
@@ -287,8 +288,34 @@ def _decode_image(data: bytes) -> Image.Image:
 
 
 def _detect(image: Image.Image):
+    """(detections, raw stacks or None, detector info) for one photo."""
     with _DETECT_LOCK:
-        return detector.detect(image), detector.detector_info()
+        info = detector.detector_info()
+        if info["model_mode"] == "stack_block":
+            raw = detector.detect_raw(image)
+            return raw.detections, list(raw.stacks or []), info
+        return detector.detect(image), None, info
+
+
+def count_settings(table: dict) -> stacks.CountSettings:
+    return stacks.CountSettings(full_stack_size=pricing.full_stack_size(table),
+                                min_blocks=config.min_stack_blocks(), min_block_size=config.min_block_size(),
+                                min_block_coverage=config.min_block_coverage())
+
+
+def stack_results(detections, raw_stacks, size: tuple[int, int], settings: stacks.CountSettings
+                  ) -> list[StackResult]:
+    """Count the stacks of one photo (app/stacks.py). Ids are provisional (renumbered per lot)."""
+    counted = stacks.count_photo([(b.x1, b.y1, b.x2, b.y2) for b, _ in raw_stacks],
+                                 [(d.box.x1, d.box.y1, d.box.x2, d.box.y2) for d in detections], size, settings,
+                                 stack_confidences=[c for _, c in raw_stacks])
+    out = []
+    for i, sc in enumerate(counted, start=1):
+        box = None if sc.box is None else Box(x1=sc.box[0], y1=sc.box[1], x2=sc.box[2], y2=sc.box[3])
+        out.append(StackResult(id=i, box=box, confidence=sc.confidence, count=sc.count, method=sc.method,
+                               estimated=sc.estimated, block_ids=[detections[j].id for j in sc.block_indices],
+                               unassigned=sc.unassigned))
+    return out
 
 
 def _clean_filename(name: str | None, index: int) -> str:
@@ -334,14 +361,19 @@ def _analyze_sync(uploads: list[_Upload], listing_text: str | None) -> AnalyzeRe
     duplicates = dedup.find_duplicates([u.hash for u in uploads])
     photos: list[lot.LotPhoto] = []
     info: dict = {}
+    settings = None
     for u, dup in zip(uploads, duplicates):
         image = u.image if u.image is not None else _decode_image(u.data)
         u.image = None  # release memory as soon as the photo is processed
-        detections, info = _detect(image)
-        photos.append(lot.LotPhoto(index=u.index, detections=detections, included=dup is None,
-                                   duplicate_of=dup, filename=u.filename))
+        detections, raw_stacks, info = _detect(image)
+        photo = lot.LotPhoto(index=u.index, detections=detections, included=dup is None,
+                             duplicate_of=dup, filename=u.filename)
+        if raw_stacks is not None:
+            settings = settings or count_settings(pricing.load_price_table())
+            photo.stacks = stack_results(detections, raw_stacks, image.size, settings)
+        photos.append(photo)
     lot.renumber(photos)
-    counted = lot.included_detections(photos)
+    counted = lot.included_items(photos)
     n_included = len(lot.included_photos(photos))
     analysis = agent.run_analysis(counted, listing_text, n_photos=n_included,
                                   lot_notes=lot.lot_notes(photos))
@@ -349,7 +381,7 @@ def _analyze_sync(uploads: list[_Upload], listing_text: str | None) -> AnalyzeRe
     results = [
         PhotoResult(index=p.index, filename=p.filename or f"photo{p.index + 1}",
                     image=ImageInfo(width=u.size[0], height=u.size[1]), detections=p.detections,
-                    count=len(p.detections), included=p.included, duplicate_of=p.duplicate_of)
+                    count=p.count, included=p.included, duplicate_of=p.duplicate_of, stacks=p.stacks)
         for p, u in zip(photos, uploads)
     ]
     return AnalyzeResponse(
@@ -436,15 +468,21 @@ async def analyze(
 
 @app.post("/api/reprice", response_model=RepriceResponse)
 def reprice(request: RepriceRequest) -> RepriceResponse:
-    """Re-price a lot after the user toggled photos. Deterministic; no detection, no LLM."""
+    """Re-price a lot after the user toggled photos or corrected stack counts. Deterministic; no
+    detection, no LLM. A photo with a non-empty `stacks` list counts the sum of its stack counts."""
     photos = [
         lot.LotPhoto(index=p.index, detections=[d.to_detection() for d in p.detections],
-                     included=p.included)
+                     included=p.included,
+                     stacks=[StackResult(id=s.id, box=None, confidence=None, count=s.count, method=s.method,
+                                         estimated=s.method in stacks.ESTIMATED_METHODS, block_ids=[],
+                                         unassigned=s.unassigned)
+                             for s in p.stacks] if p.stacks else None)
         for p in sorted(request.photos, key=lambda p: p.index)
     ]
     listing = request.listing.to_listing() if request.listing is not None else None
     summary, result, explanation = agent.reprice(
-        lot.included_detections(photos), listing,
+        lot.included_items(photos), listing,
         n_photos=len(lot.included_photos(photos)), lot_notes=lot.lot_notes(photos),
     )
-    return RepriceResponse(summary=summary, pricing=result, explanation=explanation)
+    return RepriceResponse(summary=summary, pricing=result, explanation=explanation,
+                           photos=[PhotoCount(index=p.index, count=p.count) for p in photos])

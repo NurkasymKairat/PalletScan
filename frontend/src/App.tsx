@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { analyzeLot, ApiClientError, repriceLot } from './api/client';
 import { PhotoUpload, type SelectedPhoto } from './components/PhotoUpload';
 import { ResultsPanel } from './components/ResultsPanel';
+import type { PhotoResult, RepriceRequest, Stack } from './types/api';
+import { sumStackCounts } from './utils/stacks';
 
 type AnalysisResult = Awaited<ReturnType<typeof analyzeLot>>;
 
@@ -9,6 +11,24 @@ interface Analysis {
   result: AnalysisResult;
   /** Object URLs of the analyzed files, by upload index. */
   imageUrls: string[];
+  /** `stack_block` mode: the stacks as the server returned them, by stack id (for "reset"). */
+  originalStacks: Map<number, Stack>;
+}
+
+/** Stack count edits are sent to /api/reprice once the user pauses for this long. */
+export const STACK_REPRICE_DEBOUNCE_MS = 400;
+
+function repriceRequest(result: AnalysisResult): RepriceRequest {
+  const withStacks = result.meta.model_mode === 'stack_block';
+  return {
+    photos: result.photos.map((p) => ({
+      index: p.index,
+      included: p.included,
+      detections: p.detections,
+      ...(withStacks && p.stacks ? { stacks: p.stacks } : {}),
+    })),
+    listing: result.listing,
+  };
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -29,6 +49,11 @@ export function App() {
   // Synchronous guard: a second submit before React re-renders the disabled button is ignored.
   const inFlightRef = useRef(false);
   const repriceAbortRef = useRef<AbortController | null>(null);
+  // Pending debounced stack edit, and the photos as the server last priced them (a failed
+  // update reverts to these).
+  const repriceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const confirmedPhotosRef = useRef<PhotoResult[]>([]);
+  const latestResultRef = useRef<AnalysisResult | null>(null);
   const resultsRef = useRef<HTMLElement | null>(null);
   const photosRef = useRef<SelectedPhoto[]>(photos);
   photosRef.current = photos;
@@ -47,6 +72,7 @@ export function App() {
     return () => {
       photosRef.current.forEach((p) => URL.revokeObjectURL(p.previewUrl));
       repriceAbortRef.current?.abort();
+      if (repriceTimerRef.current) clearTimeout(repriceTimerRef.current);
     };
   }, []);
 
@@ -54,6 +80,8 @@ export function App() {
   const resetAnalysis = () => {
     repriceAbortRef.current?.abort();
     repriceAbortRef.current = null;
+    if (repriceTimerRef.current) clearTimeout(repriceTimerRef.current);
+    repriceTimerRef.current = null;
     setAnalysis(null);
     setRepricePendingIndex(null);
     setRepriceError(null);
@@ -108,7 +136,12 @@ export function App() {
         submitted.map((p) => p.file),
         listingText,
       );
-      setAnalysis({ result: data, imageUrls: submitted.map((p) => p.previewUrl) });
+      confirmedPhotosRef.current = data.photos;
+      setAnalysis({
+        result: data,
+        imageUrls: submitted.map((p) => p.previewUrl),
+        originalStacks: new Map(data.photos.flatMap((p) => p.stacks ?? []).map((st) => [st.id, st])),
+      });
     } catch (err) {
       setError(errorMessage(err, 'An unexpected error occurred while analyzing the lot.'));
     } finally {
@@ -117,51 +150,39 @@ export function App() {
     }
   };
 
-  const handleToggleInclude = async (index: number, included: boolean) => {
-    if (!analysis || repriceAbortRef.current) return;
-    const setIncluded = (a: Analysis | null, value: boolean): Analysis | null =>
-      a && {
-        ...a,
-        result: {
-          ...a.result,
-          photos: a.result.photos.map((p) => (p.index === index ? { ...p, included: value } : p)),
-        },
-      };
-
-    const next = setIncluded(analysis, included)!;
-    setAnalysis(next);
-    setRepricePendingIndex(index);
-    setRepriceError(null);
+  /**
+   * Re-price `next` (the lot as shown) on the server. The newest request wins: a newer edit
+   * aborts this one. On failure the photos revert to the last state the server priced.
+   */
+  const sendReprice = async (next: AnalysisResult) => {
+    repriceAbortRef.current?.abort();
     const controller = new AbortController();
     repriceAbortRef.current = controller;
     try {
-      const priced = await repriceLot(
-        {
-          photos: next.result.photos.map((p) => ({
-            index: p.index,
-            included: p.included,
-            detections: p.detections,
-          })),
-          listing: next.result.listing,
-        },
-        controller.signal,
-      );
+      const priced = await repriceLot(repriceRequest(next), controller.signal);
       if (controller.signal.aborted) return;
-      setAnalysis((a) =>
-        a && {
-          ...a,
-          result: {
-            ...a.result,
-            summary: priced.summary,
-            pricing: priced.pricing,
-            explanation: priced.explanation,
+      const counts = new Map((priced.photos ?? []).map((p) => [p.index, p.count]));
+      const withCounts = (photos: PhotoResult[]) =>
+        photos.map((p) => (counts.has(p.index) ? { ...p, count: counts.get(p.index)! } : p));
+      confirmedPhotosRef.current = withCounts(next.photos);
+      setAnalysis(
+        (a) =>
+          a && {
+            ...a,
+            result: {
+              ...a.result,
+              photos: withCounts(a.result.photos),
+              summary: priced.summary,
+              pricing: priced.pricing,
+              explanation: priced.explanation,
+            },
           },
-        },
       );
     } catch (err) {
       if (controller.signal.aborted) return;
-      // Revert the toggle: summary/pricing still describe the previous set of photos.
-      setAnalysis((a) => setIncluded(a, !included));
+      // Revert: summary/pricing still describe the last state the server priced.
+      const confirmed = confirmedPhotosRef.current;
+      setAnalysis((a) => a && { ...a, result: { ...a.result, photos: confirmed } });
       setRepriceError(errorMessage(err, 'An unexpected error occurred.'));
     } finally {
       if (repriceAbortRef.current === controller) {
@@ -169,6 +190,63 @@ export function App() {
         setRepricePendingIndex(null);
       }
     }
+  };
+
+  const handleToggleInclude = async (index: number, included: boolean) => {
+    if (!analysis || repriceAbortRef.current || repriceTimerRef.current) return;
+    const next: Analysis = {
+      ...analysis,
+      result: {
+        ...analysis.result,
+        photos: analysis.result.photos.map((p) => (p.index === index ? { ...p, included } : p)),
+      },
+    };
+    setAnalysis(next);
+    setRepricePendingIndex(index);
+    setRepriceError(null);
+    await sendReprice(next.result);
+  };
+
+  /**
+   * Change one stack (optimistically: the stack and its photo's count update at once), then
+   * re-price after a short pause so a run of stepper clicks or typed digits is one request.
+   */
+  const updateStack = (photoIndex: number, stackId: number, change: (s: Stack) => Stack) => {
+    setAnalysis((a) => {
+      if (!a) return a;
+      const photos = a.result.photos.map((p) => {
+        if (p.index !== photoIndex || !p.stacks) return p;
+        const stacks = p.stacks.map((s) => (s.id === stackId ? change(s) : s));
+        return { ...p, stacks, count: sumStackCounts(stacks) };
+      });
+      const next = { ...a, result: { ...a.result, photos } };
+      latestResultRef.current = next.result;
+      return next;
+    });
+    setRepricePendingIndex(photoIndex);
+    setRepriceError(null);
+    // A request already on its way describes an older state.
+    repriceAbortRef.current?.abort();
+    repriceAbortRef.current = null;
+    if (repriceTimerRef.current) clearTimeout(repriceTimerRef.current);
+    repriceTimerRef.current = setTimeout(() => {
+      repriceTimerRef.current = null;
+      if (latestResultRef.current) void sendReprice(latestResultRef.current);
+    }, STACK_REPRICE_DEBOUNCE_MS);
+  };
+
+  const handleStackCountChange = (photoIndex: number, stackId: number, count: number) =>
+    updateStack(photoIndex, stackId, (s) => ({ ...s, count, method: 'manual', estimated: false }));
+
+  const handleStackReset = (photoIndex: number, stackId: number) => {
+    const original = analysis?.originalStacks.get(stackId);
+    if (!original) return;
+    updateStack(photoIndex, stackId, (s) => ({
+      ...s,
+      count: original.count,
+      method: original.method,
+      estimated: original.estimated,
+    }));
   };
 
   return (
@@ -301,6 +379,11 @@ export function App() {
                 repricePendingIndex={repricePendingIndex}
                 repriceError={repriceError}
                 onToggleInclude={handleToggleInclude}
+                stackEdit={{
+                  originalStacks: analysis.originalStacks,
+                  onStackCountChange: handleStackCountChange,
+                  onStackReset: handleStackReset,
+                }}
               />
             )}
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PhotoResult } from '../types/api';
 import { DetectionOverlay } from './DetectionOverlay';
+import { StackPhotoView, type StackEditProps } from './StackPhotoView';
 
 interface LotPhotosProps {
   photos: PhotoResult[];
@@ -12,6 +13,8 @@ interface LotPhotosProps {
   onToggleInclude: (index: number, included: boolean) => void;
   /** Count-only model: the per-photo counts are shown large and boxes are numbered. */
   countOnly?: boolean;
+  /** `stack_block` model: stacks with editable counts instead of pallet boxes. */
+  stackEdit?: StackEditProps;
 }
 
 function pallets(n: number): string {
@@ -29,6 +32,7 @@ export function LotPhotos({
   repriceError,
   onToggleInclude,
   countOnly = false,
+  stackEdit,
 }: LotPhotosProps) {
   const [selected, setSelected] = useState(photos[0]?.index ?? 0);
   const current = photos.find((p) => p.index === selected) ?? photos[0];
@@ -217,14 +221,24 @@ export function LotPhotos({
             </p>
           ))}
 
-        <DetectionOverlay
-          key={current.index}
-          imageUrl={imageUrls[current.index]}
-          imageInfo={current.image}
-          detections={current.detections}
-          photoLabel={`Photo ${position + 1}`}
-          countOnly={countOnly}
-        />
+        {stackEdit ? (
+          <StackPhotoView
+            key={current.index}
+            photo={current}
+            imageUrl={imageUrls[current.index]}
+            photoLabel={`Photo ${position + 1}`}
+            {...stackEdit}
+          />
+        ) : (
+          <DetectionOverlay
+            key={current.index}
+            imageUrl={imageUrls[current.index]}
+            imageInfo={current.image}
+            detections={current.detections}
+            photoLabel={`Photo ${position + 1}`}
+            countOnly={countOnly}
+          />
+        )}
       </div>
     </section>
   );

@@ -84,3 +84,11 @@ Log of technical and tooling decisions. Newest at the bottom.
 - Optional `counts.csv` (photo,count) holds the trader's on-site counts. It is a labelling check in `prepare_dataset.py` and a second ground truth in the evaluation, also for photos not labelled yet.
 - Counting metrics are reported per stack size (<=10, 11-20, >20 pallets per photo).
 - Frontend: in count-only mode the count is the main result, boxes are one neutral colour and numbered 1..N per photo (stack by stack, top to bottom) so the count can be checked by eye; number labels stay on by default up to 120 pallets.
+
+## 15. Stacks and edge blocks (default model)
+- From the group member who trades pallets: used pallets are stacked in nested pairs (one face-up, the next flipped and shifted). One box per pallet fails: the two boxes of a pair coincide and NMS halves the count. A general vision LLM asked to count such a photo answered 33 for a load of 50. The trader counts the blocks on one edge of a stack, one block per pallet; the default model follows this with two classes, `stack` and `block`.
+- Counting is a pure server function (`backend/app/stacks.py`) shared with the evaluation: blocks are assigned to the stack box that contains their centre, and only the biggest vertical column (one edge) is counted, because a trained detector also finds the other edge and the middle blocks. A stack is counted by blocks when it has enough of them, large enough and spanning at least 60% of its height; otherwise it is estimated from a block-counted stack of the same photo; otherwise it is assumed full (`full_stack_size`, 20). A full stack is 20 in the yard and 25 in a truck, so the last case is flagged as an assumption.
+- The user can correct any stack's count; `/api/reprice` re-prices from the corrected counts.
+- Training and inference at 1280 px for this mode; the image size is stored with the weights.
+- Open problem: from the short face of a stack only one edge block per nested pair is clearly visible (13 visible blocks on a stack of 25). Options under consideration: a separate label for "block standing for a pair", counting on another edge, or predicting the count from the stack crop.
+- Synthetic CPU run (code-path check only): count MAE 0.23 against labels. No real photos have been used for training yet.
