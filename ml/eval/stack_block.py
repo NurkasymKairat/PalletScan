@@ -2,9 +2,13 @@
 
 Pallets per photo are counted with the SERVER's own function (backend/app/stacks.py:
 count_photo), from the predicted stack and block boxes; the labels are turned into counts
-the same way (blocks per labelled stack). A labelled stack without blocks (far/small stack)
-cannot be counted from the labels: such photos are "not countable from labels" and are only
-scored against trader counts (counts.csv).
+the same way (the labelled edge of each stack grouped into layers: two blocks side by side per
+layer = short face / corner, one block per layer = long face, 2 x layers - 1). The number of
+labelled blocks is therefore NOT the pallet count (a stack of 25 seen from the long side has 13).
+Labelled blocks are taken as exact: no size / number / coverage thresholds (`label_settings`).
+A labelled stack without blocks (far/small stack) cannot be counted from the labels: such photos
+are "not countable from labels" and are only scored against trader counts (counts.csv), which
+are the ground truth for counts.
 
 Prediction shape per photo (from the backend, or a predictions file, see ml/README.md):
     {"stacks": [{"box": {x1,y1,x2,y2}, "confidence": 0.9}, ...],
@@ -13,15 +17,16 @@ A plain list of detections (another kind of model) is scored as "count = number 
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from eval.common import _backend_import, to_dict
 from eval.metrics import counting_by_bucket, counting_metrics, match_boxes
 from pallet_classes import BLOCK_ID, STACK_ID
 
-METHODS = ("blocks", "height", "default")
+METHODS = ("blocks", "pairs", "height", "default")
 # How a photo was counted: the least reliable method among its stacks.
-PHOTO_METHODS = ("all blocks", "some by height", "some assumed full")
+PHOTO_METHODS = ("all blocks", "some from the long side", "some by height", "some assumed full")
 # Longer side of the photo in pixels.
 RESOLUTION_BUCKETS = ("<1600 px", "1600-3000 px", ">3000 px")
 
@@ -47,6 +52,13 @@ def count_settings():
         full = st.DEFAULT_FULL_STACK_SIZE
     return st.CountSettings(full_stack_size=full, min_blocks=cfg.min_stack_blocks(),
                             min_block_size=cfg.min_block_size(), min_block_coverage=cfg.min_block_coverage())
+
+
+def label_settings(base=None):
+    """Settings for counting LABELS: every labelled block is exact, so the reliability thresholds
+    (min blocks, block size, height coverage) are off; full_stack_size is kept from `base`."""
+    st = stacks_module()
+    return dataclasses.replace(base or st.CountSettings(), min_blocks=1, min_block_size=0.0, min_block_coverage=0.0)
 
 
 def _box(b: Any) -> tuple[float, float, float, float]:
@@ -93,22 +105,34 @@ def predicted_counts(pred: dict, size: tuple[int, int], settings, min_conf: floa
 def photo_method(counted) -> str:
     methods = {s.method for s in counted if not s.unassigned}
     if "default" in methods:
-        return PHOTO_METHODS[2]
+        return PHOTO_METHODS[3]
     if "height" in methods:
+        return PHOTO_METHODS[2]
+    if "pairs" in methods:
         return PHOTO_METHODS[1]
     return PHOTO_METHODS[0]
 
 
-def label_counts(items: list[dict]) -> dict:
-    """Counts from stack_block labels: blocks per labelled stack (assigned like the server),
-    blocks in no stack; `count` is None when a labelled stack has no blocks."""
+def label_counts(items: list[dict], size: tuple[int, int] = (1, 1), settings=None) -> dict:
+    """Counts from stack_block labels with the server's count_photo (``label_settings``).
+
+    blocks_per_stack: labelled blocks whose centre is in each stack box (assigned like the server);
+    counts_per_stack: pallets of each stack read from its labelled edge (None for a stack without
+    blocks); unassigned: blocks in no stack box; count: the photo's pallets (stacks + a column of
+    blocks outside every stack), None when a labelled stack has no blocks; label_count: the same
+    sum with such stacks estimated as the server would (height / default)."""
+    st = stacks_module()
     stacks = [it["box"] for it in items if it["cls"] == STACK_ID]
     blocks = [it["box"] for it in items if it["cls"] == BLOCK_ID]
-    per, loose = stacks_module().assign_blocks(stacks, blocks)
-    per_stack = [len(p) for p in per]
-    countable = all(n > 0 for n in per_stack)
-    return {"stacks": stacks, "blocks": blocks, "blocks_per_stack": per_stack, "unassigned": len(loose),
-            "count": (sum(per_stack) + len(loose)) if countable else None}
+    per, loose = st.assign_blocks(stacks, blocks)
+    counted = st.count_photo(stacks, blocks, size, label_settings(settings))
+    own = [c for c in counted if not c.unassigned]
+    per_stack = [c.count if c.method in st.BLOCK_METHODS else None for c in own]
+    countable = all(n is not None for n in per_stack)
+    total = sum(c.count for c in counted)
+    return {"stacks": stacks, "blocks": blocks, "blocks_per_stack": [len(p) for p in per],
+            "counts_per_stack": per_stack, "methods_per_stack": [c.method for c in own],
+            "unassigned": len(loose), "label_count": total, "count": total if countable else None}
 
 
 def _per_stack_errors(entries: list[dict], iou_thr: float) -> dict:
@@ -122,8 +146,8 @@ def _per_stack_errors(entries: list[dict], iou_thr: float) -> dict:
         counted = [s for s in e["pred_counts"]["stacks"] if not s.unassigned]
         matches, _, _ = match_boxes(lab["stacks"], [s.box for s in counted], iou_thr)
         for i, j, _ in matches:
-            if lab["blocks_per_stack"][i] > 0:
-                errs[counted[j].method].append((lab["blocks_per_stack"][i], counted[j].count))
+            if lab["counts_per_stack"][i] is not None:
+                errs[counted[j].method].append((lab["counts_per_stack"][i], counted[j].count))
     return {m: counting_metrics([g for g, _ in v], [p for _, p in v]) for m, v in errs.items()}
 
 
@@ -150,7 +174,7 @@ def _box_metrics(entries: list[dict], cls: int, iou_thr: float) -> dict:
 def score(entries: list[dict], iou_thr: float = 0.5, counts_given: bool = False) -> dict:
     """entries: {"image", "size", "gt" (items or None), "pred" (normalized), "pred_counts", "trader"}."""
     for e in entries:
-        e["label"] = label_counts(e["gt"]) if e["gt"] is not None else None
+        e["label"] = label_counts(e["gt"], e["size"]) if e["gt"] is not None else None
     labelled = [e for e in entries if e["label"] is not None and e["label"]["count"] is not None]
     not_countable = [e["image"].name for e in entries if e["label"] is not None and e["label"]["count"] is None]
     g = [e["label"]["count"] for e in labelled]
@@ -210,7 +234,7 @@ def to_markdown(m: dict, title: str) -> str:
     out = [f"### {title}", ""]
     if m.get("source"):
         out += [f"Source: `{m['source']}`, IoU >= {m['iou_threshold']}", ""]
-    out += ["Mode: **stack_block** (pallets = edge blocks per stack, counted with the server's function"
+    out += ["Mode: **stack_block** (pallets from the edge blocks of each stack, counted with the server's function"
             + (f"; {m['mode_reason']}" if m.get("mode_reason") else "") + ")", ""]
 
     def counting_section(sec: dict, what: str) -> list[str]:
@@ -227,13 +251,14 @@ def to_markdown(m: dict, title: str) -> str:
                   md_table(["Resolution"] + HEAD, _rows(sec["counting_by_resolution"], RESOLUTION_BUCKETS))]
         return lines
 
-    out += ["#### Counting vs labels (blocks per labelled stack)", ""] + counting_section(m, "labelled pallets")
+    out += ["#### Counting vs labels (labelled edges counted like the server)", ""] + counting_section(m, "labelled pallets")
     if m["not_countable_from_labels"]:
         shown = ", ".join(m["not_countable_from_labels"][:10])
         out += ["", f"Not countable from labels (a labelled stack has no blocks; needs counts.csv): "
                     f"{len(m['not_countable_from_labels'])} photo(s): {shown}"]
     ps = m["per_stack_by_method"]
-    out += ["", "Per stack, predicted stacks matched to labelled stacks with blocks:", "",
+    out += ["", "Per stack, predicted stacks matched to labelled stacks with blocks (label count from the "
+                "labelled edge):", "",
             md_table(["Method"] + ["Stacks", "MAE", "Exact", "Within +-1", "Within +-10%", "Bias"], _rows(ps, METHODS))]
     b = m["boxes"]
     out += ["", md_table(["Boxes", "GT", "Pred", "Matched", "Recall", "Precision"],

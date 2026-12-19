@@ -27,17 +27,18 @@ ml/
 
 ## Classes
 
-**Default: two classes `stack` and `block` - the model counts the blocks on the edge of each
+**Default: two classes `stack` and `block` - the model finds the blocks on one edge of each
 stack.** Used pallets are stacked in nested pairs, so one box per pallet does not work (the boxes
 of a pair coincide). The trader counts the blocks on one vertical edge of a stack: every pallet has
-exactly one block there. The backend reports `meta.model_mode == "stack_block"`, counts every stack
-(blocks, or an estimate for far stacks, see `docs/API.md`) and prices the lot at the flat
+exactly one block there, and from the short face or a corner the two blocks of a pair stand side by
+side. The backend reports `meta.model_mode == "stack_block"`, counts every stack layer by layer
+(from its blocks, or an estimate for far stacks, see `docs/API.md`) and prices the lot at the flat
 `unsorted_price`.
 
 | id | name | what |
 |---|---|---|
 | 0 | `stack` | one box per front-row stack, from the ground to the top pallet |
-| 1 | `block` | one small box per pallet: its block on ONE chosen vertical edge of the stack |
+| 1 | `block` | one small box per VISIBLE block on ONE chosen vertical edge of the stack |
 
 In Roboflow the classes may also be called `stacks`/`blocks`, `стопка`/`кубик` (`кубики`, `штабель`,
 `шашка`, `блок` ...), in any order: `prepare_dataset.py` maps them by name, and the backend maps
@@ -111,11 +112,16 @@ Photos that match no rule become their own group and are listed in a warning.
 **What we count:** the pallets of the FRONT ROW of stacks - the stacks nearest to the camera whose
 faces you can see. Stacks standing behind them are not labelled at all (no `stack`, no `block`).
 
-**How pallets stand.** Used pallets are stacked in **nested pairs**: one pallet lies normally, the
-next is turned over and shifted so that its blocks sit between the blocks of the first. So one
-"layer" you see on a stack is **2 pallets**: a stack that looks like 10 layers holds 20 pallets.
-Every pallet still has exactly **one block on each corner edge** of the stack, so:
-**blocks on one edge = pallets in the stack.** That is how you count by hand, and that is what we label.
+**How pallets stand.** Used pallets are stacked in **nested pairs**: the lower pallet of a pair lies
+upside down, the upper one face up and shifted, so one "layer" you see on a stack is **2 pallets**. A
+stack often starts and/or ends with a single pallet: a yard stack of 20 is **1 + 9 pairs + 1** (11
+layers), a truck stack of 25 is **12 pairs + 1** (13 layers). Every pallet has exactly **one block on
+each corner edge** of the stack. What you see of that edge depends on the side you look at:
+
+* **short (800 mm) face, or a corner:** the two blocks of a pair stand **side by side** at the same
+  height, about one block width apart. Every block is visible: blocks on the edge = pallets;
+* **long face:** only **one block per pair** is visible on the edge (its partner is hidden behind it).
+  The app then counts 2 x layers - 1, which can be one off; `counts.csv` holds the true number.
 
 Two boxes:
 
@@ -123,35 +129,35 @@ Two boxes:
    covering every face of that stack you can see. Every front-row stack gets one, also far, small and
    half stacks.
 2. **`block`** - one small, **tight box around the block only** (not the board above or below it), for
-   every pallet of the stack, on **ONE vertical edge** of the stack:
-   * pick the edge where the blocks are best visible (usually the corner nearest to the camera) and
-     label the whole height of the stack on that edge, bottom pallet to top pallet;
-   * **one box per pallet, never one box per layer.** Seen from the long face, the blocks of a pair
-     zigzag: outer, slightly inner, outer, slightly inner ... - each one gets its own box. Seen from
-     the short face (stack turned 90 degrees, typical in a truck), the two blocks of a pair sit
-     **right on top of each other and touch**, so a pair looks like one block twice as tall - it is two
-     blocks, draw **two boxes**, one above the other;
+   every **visible** block on **ONE vertical edge** of the stack:
+   * pick one edge, preferably the corner nearest to the camera, and label it **fully, top to bottom**,
+     including the single pallets at the top and the bottom;
+   * **short face / corner:** label **both** blocks of every pair, side by side - two boxes per layer,
+     one per pallet. If they touch, they are still two boxes;
+   * **long face:** label what is visible - one box per layer. Do not guess the hidden partner;
    * do NOT label the middle blocks or the blocks on the other edge;
-   * a block that is broken, missing or covered (snow, a strap, a forklift): **no box** - write the true
-     number of pallets of that photo into `counts.csv` instead (see below);
+   * a block that is broken, missing or covered (snow, a strap, a forklift): **no box** - the true
+     number of pallets of that photo goes into `counts.csv` (see below);
    * **far stacks:** if you cannot click every block of a stack confidently (they are only a few pixels),
      give the stack its `stack` box and **no blocks at all** - never half of them. The app then estimates
      that stack from the stacks next to it that do have blocks.
 3. A stack that is cut by the photo edge: label it only if its blocks edge is fully in the photo,
    otherwise skip the photo or crop.
-4. Every photo is checked by a second person before export: per stack, the number of `block` boxes must
-   equal the number of pallets.
+4. Every photo is checked by a second person before export: per stack, the labelled edge read layer by
+   layer (2 per pair layer + the singles; from the long face 2 x layers - 1) must give the number of
+   pallets. `prepare_dataset.py` does this check against `counts.csv`.
 
 **Shooting protocol**
 
 * Stand so that the front row fills the frame, with the ground and the top of every stack visible; one
-  edge of every stack should show its blocks. Prefer a free background (wall, open space) over another
+  edge of every stack should show its blocks. A corner or the short face counts exactly; the long face
+  only to +-1. Prefer a free background (wall, open space) over another
   row of stacks behind.
 * Take **3 photos per stack / row** from slightly different positions, named `stack012_01.jpg`,
   `stack012_02.jpg`, `stack012_03.jpg` (all photos of one stack go to the same split, see above).
-* The dataset must contain **both orientations** (long face with the zigzag, short face with the blocks
-  of a pair on top of each other), **rows** of 2-4 stacks with far stacks, and **some photos inside a
-  truck** (truck stacks are 25 high, yard stacks 20).
+* The dataset must contain **both orientations** (short face / corner with the blocks of a pair side by
+  side, long face with one block per pair), **rows** of 2-4 stacks with far stacks, and **some photos
+  inside a truck** (truck stacks are 25 high, yard stacks 20).
 * Write the true number of pallets of each photo into `counts.csv` (next section).
 
 #### Trader counts - `counts.csv`
@@ -169,10 +175,12 @@ stack013_01.jpg,45
 `count` is the number of FRONT-ROW pallets in the photo (all stacks together: four full yard stacks =
 80). `photo` is the file name as photographed (Roboflow's renaming `stack012_01_jpg.rf.<hash>.jpg`
 is matched automatically). `prepare_dataset.py` copies it to `ml/datasets/pallets/counts.csv` (one
-file for all splits, columns `photo,count,split`) and compares it with the labels: the blocks of all
-stacks of the photo must add up to the count. A photo with a stack without blocks cannot be checked
-that way (it is listed as "cannot be checked"); the evaluation still scores the model against the
-count. `eval_detection.py --counts` and `run_all.py` use it as a second ground truth, also for photos
+file for all splits, columns `photo,count,split`) and compares it with the labels: the labelled edges,
+read with the app's own counting (`count_photo` in `backend/app/stacks.py`, every labelled block taken
+as exact), must add up to the count. The number of `block` boxes is not the count (a stack of 25 seen
+from the long face has 13). A photo with a stack without blocks cannot be checked that way (it is listed
+as "cannot be checked"); the evaluation still scores the model against the count. **`counts.csv` is the
+ground truth for counts.** `eval_detection.py --counts` and `run_all.py` use it as a second ground truth, also for photos
 that are not labelled yet.
 
 #### ML details (for the person who trains)
@@ -180,13 +188,17 @@ that are not labelled yet.
 * Label format: standard YOLO detection files, `0` = stack, `1` = block after `prepare_dataset.py`
   (whatever the ids in the export were).
 * Counting rule in the app (`backend/app/stacks.py`): a block belongs to the stack box that contains its
-  centre (smallest box if several); of a stack's blocks only the biggest vertical column (one edge) is
-  counted - a trained model also finds blocks of the other edge and middle blocks, which look the same
-  (seen in the synthetic run: block precision ~50 % against the one-edge labels, counts still right); a
-  stack with >= 2 counted blocks whose median size is >= 0.6 % of the photo's longer side and that span
-  >= 60 % of the stack's height is counted by its blocks; other stacks are estimated from a block-counted stack of the same
-  photo (`height`), or assumed full (`settings.full_stack_size`, default 20, `default`). Blocks in no
-  stack are counted separately with a note.
+  centre (smallest box if several; a block just above/below a box joins it); of a stack's blocks only the
+  biggest vertical column (one edge; the two blocks of a pair stay in one column) is counted - a trained
+  model also finds blocks of the other edge and middle blocks, which look the same. The edge's blocks
+  are grouped into layers by height; the number of layers comes from the edge's height / the typical
+  layer step, so a missed block does not lose a layer. If >= 30 % of the layers show two blocks side by
+  side, count = 2 per inner layer + the blocks on the top and bottom layers (`blocks`); otherwise
+  count = 2 x layers - 1 (`pairs`, long face, +-1). This needs >= 2 blocks with median size >= 0.6 % of
+  the photo's longer side spanning >= 60 % of the stack's height; other stacks are estimated from a
+  block-counted stack of the same photo (`height`), or assumed full (`settings.full_stack_size`,
+  default 20, `default`). Blocks in no stack are counted only when they form a column of >= 4 (a
+  missed stack), with a note; stray ones are ignored.
 * Blocks are small: the model trains and predicts at 1280 px by default (see Training).
 * One box per pallet (the earlier one-class guideline) is still possible with `--classes single`; pallets
   of a nested pair then get nearly the same box and are partly removed by NMS, which is why the default
@@ -345,16 +357,17 @@ stack_block, or the predictions have stacks. Pallets per photo are counted with 
 (`backend/app/stacks.py`) from the predicted stacks and blocks - exactly what the app would show - and
 compared with:
 
-* the labels: blocks per labelled stack (+ blocks outside stacks). A photo with a labelled stack
-  **without** blocks cannot be counted from its labels; it is listed as "not countable from labels" and
-  scored only against `counts.csv`;
-* the trader counts (`--counts`).
+* the labels, counted with the same function (each labelled edge read as layers; labelled blocks are
+  exact, so the size / number / coverage thresholds are off). A photo with a labelled stack **without**
+  blocks cannot be counted from its labels; it is listed as "not countable from labels" and scored only
+  against `counts.csv`;
+* the trader counts (`--counts`), the ground truth for counts (a long-face stack's labels can be one off).
 
 Reported for both: MAE, exact rate, within +-1, within +-10 %, bias; broken down by how the app counted
-the photo (`all blocks` / `some by height` / `some assumed full`), by pallets per photo (<=10, 11-20, >20)
+the photo (`all blocks` / `some from the long side` / `some by height` / `some assumed full`), by pallets per photo (<=10, 11-20, >20)
 and by photo resolution (longer side <1600, 1600-3000, >3000 px). Also per stack: predicted stacks are
 matched to labelled stacks with blocks (IoU >= 0.5) and the count error is given per method (`blocks`,
-`height`, `default`). Box precision/recall are computed separately for `stack` and for `block`.
+`pairs`, `height`, `default`). Box precision/recall are computed separately for `stack` and for `block`.
 
 **Count-only vs classified.** The script scores **count-only** when the test split's dataset
 has one class (`ml/datasets/pallets/data.yaml`), when the backend model is count-only
@@ -502,8 +515,8 @@ twice. The per-lot table shows the number of photos and skipped duplicates.
 For each lot: `extract_listing(text)` -> `detect(photo)` for every photo ->
 `price_lot(<all detections>, listing)`, and separately
 `price_lot(<detections built from labels>, listing)`. With a stack + block model (`--stack-block`, or
-automatically) both rows count with the server's stack function (labelled stacks without blocks are
-estimated exactly as the app would) and price at the flat unsorted price. In count-only mode (`--count-only`, or
+automatically) both rows count with the server's stack function (labelled edges read as layers;
+labelled stacks without blocks are estimated exactly as the app would) and price at the flat unsorted price. In count-only mode (`--count-only`, or
 automatically when the backend model is count-only; `run_all.py` also when the dataset has one
 class) every label box is a pallet of unknown type/grade, priced at the flat `unsorted_price`
 like the app prices a count-only model. Reported for both:
@@ -551,6 +564,7 @@ mode (including stack + block) (from `yolo11n.yaml`, no download, ~10 s each on 
 | `ERROR: ... is not empty (use --overwrite ...)` | `ml/datasets/pallets` already exists; add `--overwrite`. |
 | `export classes [...] do not match the PalletScan classes` | Only with `--classes six`: a class is misspelled in Roboflow. Rename it there and export a new version (the default one-class mode accepts any names). |
 | `N photo(s) where the number of labelled boxes differs from the trader count` | A missed/doubled box, a back-row pallet labelled, or a typo in `counts.csv`. Check those photos in Roboflow. |
+| `N photo(s) where the count read from the labelled edges ... differs from the trader count` (stack + block) | An edge not labelled top to bottom (single pallets at the top/bottom missed), one block of a pair missing on the short face, the other edge labelled too, or a long-face stack (read as 2 x layers - 1, can be one off). |
 | Backend log `Single-class weights with class name 'X'` | One-class weights whose class is not called `pallet` (or similar). They are used as a count-only model; just check they are the team's weights. |
 | `N photo(s) did not match the grouping rule` | Photos not named `<stack>_<n>.jpg`. Rename before uploading to Roboflow or pass `--group-csv`. |
 | Pallets look squashed or stretched in `ml/runs/<name>/train_batch*.jpg` | Roboflow "Resize: Stretch" was left on. Create a version without it and export again. |

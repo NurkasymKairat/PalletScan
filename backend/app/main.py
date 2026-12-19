@@ -314,7 +314,7 @@ def stack_results(detections, raw_stacks, size: tuple[int, int], settings: stack
         box = None if sc.box is None else Box(x1=sc.box[0], y1=sc.box[1], x2=sc.box[2], y2=sc.box[3])
         out.append(StackResult(id=i, box=box, confidence=sc.confidence, count=sc.count, method=sc.method,
                                estimated=sc.estimated, block_ids=[detections[j].id for j in sc.block_indices],
-                               unassigned=sc.unassigned))
+                               unassigned=sc.unassigned, layers=sc.layers))
     return out
 
 

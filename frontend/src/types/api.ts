@@ -7,16 +7,19 @@ export type PalletGrade = 'grade_1' | 'grade_2' | 'needs_repair' | 'unknown';
 /**
  * `count_only`: the model only counts pallets (every detection is unknown/unknown and pricing
  * uses one flat per-pallet price); `classified`: type and grade per pallet; `stack_block`: the
- * model finds stacks and the corner blocks on their edge (one block per pallet), each stack is
- * counted by its blocks or estimated, and priced like `count_only`.
+ * model finds stacks and the corner blocks on one vertical edge (one block per pallet; pallets are
+ * stacked in nested pairs), each stack is counted from its blocks or estimated, and priced like
+ * `count_only`.
  */
 export type ModelMode = 'count_only' | 'classified' | 'stack_block';
 
 /**
- * How a stack's count was obtained: `blocks` = counted block by block, `height` = estimated
- * from the stack height, `default` = assumed a full stack, `manual` = set by the user.
+ * How a stack's count was obtained: `blocks` = counted from the edge blocks (short face or corner:
+ * the two blocks of a pair side by side), `pairs` = counted from the long side (one block per pair
+ * visible: 2 × layers − 1, can be off by one), `height` = estimated from the stack height,
+ * `default` = assumed a full stack, `manual` = set by the user.
  */
-export type StackMethod = 'blocks' | 'height' | 'default' | 'manual';
+export type StackMethod = 'blocks' | 'pairs' | 'height' | 'default' | 'manual';
 export type Verdict = 'good_deal' | 'fair' | 'overpriced' | 'unknown';
 export type DetectorKind = 'yolo' | 'mock';
 export type LlmProvider = 'openai' | 'anthropic' | 'none';
@@ -47,8 +50,10 @@ export interface Stack {
   method: StackMethod;
   /** The count is an estimate (far stack, too small to count block by block). */
   estimated: boolean;
-  /** Ids of this photo's block detections that belong to the stack. */
+  /** Ids of this photo's block detections that belong to the stack (the counted edge). */
   block_ids: number[];
+  /** Layers of the counted edge (methods `blocks` / `pairs` only). */
+  layers?: number;
   /** Groups blocks found outside any stack box; its `box` is null. */
   unassigned?: true;
 }

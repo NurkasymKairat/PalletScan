@@ -27,14 +27,40 @@ def client():
     return TestClient(app)
 
 
-def edge_blocks(x1, y2, n, pallet_h, block_w=20.0, zigzag=6.0, gap=1.0):
-    """n edge blocks going up from y2 (one per pallet); odd pallets inset (zigzag of a nested pair).
-    zigzag=0 and gap=0: side view, blocks of a pair stacked exactly on top of each other, touching."""
+def layout(bottom=1, pairs=9, top=1):
+    """Pallets per layer of a nested-pair stack, bottom up: 20 = 1 + 9 pairs + 1 (11 layers),
+    25 = 12 pairs + 1 (13 layers)."""
+    return [1] * bottom + [2] * pairs + [1] * top
+
+
+def face_edge(x1, y2, layers, step, block_w=30.0, block_h=None, dx=None):
+    """Blocks of one vertical edge seen from the short face / a corner, layer by layer going up
+    from y2: a pair layer shows its two blocks side by side at the same height (centres `dx`
+    apart, default 1.2 block widths), a single pallet one block. Blocks are centred in their
+    layer and `block_h` defaults to 0.45 x the layer step (real step: ~1.7-2.4 block heights)."""
+    block_h = step * 0.45 if block_h is None else block_h
+    dx = 1.2 * block_w if dx is None else dx
     out = []
-    for k in range(n):
-        x = x1 + (zigzag if k % 2 else 0)
-        out.append((x, y2 - (k + 1) * pallet_h, x + block_w, y2 - k * pallet_h - gap))
+    for k, seen in enumerate(layers):
+        cy = y2 - (k + 0.5) * step
+        for m in range(seen):
+            x = x1 + m * dx
+            out.append((x, cy - block_h / 2, x + block_w, cy + block_h / 2))
     return out
+
+
+def long_edge(x1, y2, n_layers, step, **kw):
+    """The same edge seen from the long face: one block per layer (the partner is hidden)."""
+    return face_edge(x1, y2, [1] * n_layers, step, **kw)
+
+
+STACK = (100, 100, 400, 1100)           # 1000 px high
+S20 = 1000 / 11                          # layer step of a stack of 20 (11 layers) in STACK
+S25 = 1000 / 13                          # layer step of a stack of 25 (13 layers) in STACK
+
+
+def face20(x1=100, y2=1100, step=S20, **kw):
+    return face_edge(x1, y2, layout(1, 9, 1), step, **kw)
 
 
 # --------------------------------------------------------------------------- #
@@ -48,42 +74,90 @@ def test_assign_blocks_by_centre_smallest_box_wins_and_unassigned():
     assert per == [[1, 3], [0]] and loose == [2]
 
 
-def test_blocks_method_counts_blocks():
-    st = (100, 100, 400, 1100)
-    out = count_photo([st], edge_blocks(100, 1100, 20, 50), IMG)
-    assert [(s.count, s.method, s.estimated) for s in out] == [(20, "blocks", False)]
+def test_face_edge_20_is_single_nine_pairs_single():
+    blocks = face20()
+    assert len(blocks) == 20
+    out = count_photo([STACK], blocks, IMG)
+    assert [(s.count, s.method, s.estimated, s.layers) for s in out] == [(20, "blocks", False, 11)]
     assert out[0].block_indices == list(range(20))
 
 
-def test_side_view_touching_blocks_count_one_each():
-    st = (100, 100, 400, 1100)
-    blocks = edge_blocks(100, 1100, 25, 40, zigzag=0, gap=0)  # truck stack, short face: 25 high
-    assert count_photo([st], blocks, IMG)[0].count == 25
+def test_face_edge_25_is_twelve_pairs_and_one_on_top():
+    blocks = face_edge(100, 1100, layout(0, 12, 1), S25)
+    out = count_photo([STACK], blocks, IMG)
+    assert [(s.count, s.method, s.layers) for s in out] == [(25, "blocks", 13)]
+    # single at the bottom instead, and pair blocks touching (centres 1 width apart)
+    blocks = face_edge(100, 1100, layout(1, 12, 0), S25, dx=30)
+    assert [(s.count, s.method) for s in count_photo([STACK], blocks, IMG)] == [(25, "blocks")]
+
+
+def test_long_side_one_block_per_layer_is_counted_as_pairs():
+    blocks = long_edge(100, 1100, 13, S25)
+    out = count_photo([STACK], blocks, IMG)
+    assert [(s.count, s.method, s.estimated, s.layers) for s in out] == [(25, "pairs", False, 13)]
+    assert out[0].block_indices == list(range(13))
+    # a stack of 20 (11 layers) from the long side reads 21: one off, as the note says
+    assert count_photo([STACK], long_edge(100, 1100, 11, S20), IMG)[0].count == 21
+
+
+def test_one_missed_block_inside_the_edge_does_not_lose_a_layer():
+    long = long_edge(100, 1100, 13, S25)
+    del long[6]                                   # the block of a middle layer was not detected
+    out = count_photo([STACK], long, IMG)
+    assert [(s.count, s.method, s.layers) for s in out] == [(25, "pairs", 13)]
+    face = face20()
+    del face[9:11]                                # both blocks of a middle pair layer missed
+    out = count_photo([STACK], face, IMG)
+    assert [(s.count, s.method, s.layers) for s in out] == [(20, "blocks", 11)]
+
+
+def test_partner_missing_on_some_inner_layers_still_counts_two():
+    blocks = face20()
+    # the pair layers at blocks 1-2, 7-8 and 13-14 lose their right-hand partner
+    for j in (14, 8, 2):
+        del blocks[j]
+    out = count_photo([STACK], blocks, IMG)
+    assert [(s.count, s.method, s.layers) for s in out] == [(20, "blocks", 11)]
+    assert len(out[0].block_indices) == 17
+
+
+def test_false_positive_blocks_in_an_edge_do_not_inflate_the_count():
+    blocks = face20()
+    # a third box next to two pair layers (e.g. a board end taken for a block): 22 boxes, still 20
+    extra = [(172, b[1], 202, b[3]) for b in (blocks[1], blocks[11])]
+    out = count_photo([STACK], blocks + extra, IMG)
+    assert [(s.count, s.method, s.layers) for s in out] == [(20, "blocks", 11)]
+    assert len(out[0].block_indices) == 22
 
 
 def test_height_method_same_depth_uses_height_ratio():
-    ref = (100, 100, 400, 1100)       # 20 pallets, counted by blocks
     half = (500, 600, 760, 1100)      # same floor line, half the height, other face (narrower)
-    out = count_photo([ref, half], edge_blocks(100, 1100, 20, 50), IMG)
+    out = count_photo([STACK, half], face20(), IMG)
     assert [(s.count, s.method, s.estimated) for s in out] == [(20, "blocks", False), (10, "height", True)]
+    assert out[1].layers is None
 
 
 def test_height_method_farther_stack_uses_height_over_width():
-    ref = (100, 100, 400, 1100)       # 20 pallets
     far = (900, 350, 1050, 850)       # half the size, bottom clearly higher: same shape -> 20
-    out = count_photo([ref, far], edge_blocks(100, 1100, 20, 50), IMG)
+    out = count_photo([STACK, far], face20(), IMG)
     assert out[1].method == "height" and out[1].count == 20
-    assert height_ratio(far, ref) == pytest.approx(1.0)
+    assert height_ratio(far, STACK) == pytest.approx(1.0)
 
 
 def test_height_median_of_several_references():
-    a = (100, 100, 400, 1100)
+    a = STACK
     b = (420, 100, 720, 1100)
     c = (740, 600, 1040, 1100)
-    blocks = edge_blocks(100, 1100, 20, 50) + edge_blocks(420, 1100, 18, 55)
+    blocks = face20() + face_edge(420, 1100, layout(0, 9, 0), 1000 / 9)   # 20 and 18 (9 pairs)
     out = count_photo([a, b, c], blocks, IMG)
-    assert [s.method for s in out] == ["blocks", "blocks", "height"]
+    assert [(s.count, s.method) for s in out] == [(20, "blocks"), (18, "blocks"), (10, "height")]
     assert out[2].count == round(statistics.median([20 * 0.5, 18 * 0.5]))
+
+
+def test_height_from_a_long_side_reference():
+    half = (500, 600, 760, 1100)
+    out = count_photo([STACK, half], long_edge(100, 1100, 13, S25), IMG)
+    assert [(s.count, s.method) for s in out] == [(25, "pairs"), (12, "height")]  # round(12.5) -> 12
 
 
 def test_default_when_no_stack_has_reliable_blocks():
@@ -93,51 +167,79 @@ def test_default_when_no_stack_has_reliable_blocks():
 
 
 def test_too_few_or_too_small_blocks_are_not_reliable_but_are_a_lower_bound():
-    st = [(100, 100, 400, 1100)]
-    one = count_photo(st, edge_blocks(100, 1100, 1, 50), IMG)
+    st = [STACK]
+    one = count_photo(st, face20()[:1], IMG)
     assert one[0].method == "default" and one[0].count == 20
-    tiny = edge_blocks(100, 1100, 22, 45, block_w=3, zigzag=1)  # 3 px wide on a 1600 px photo: < 0.006 * 1600
+    # 3 px wide blocks on a 1600 px photo (< 0.006 * 1600): a 25 stack seen face on, 25 blocks
+    tiny = face_edge(100, 1100, layout(0, 12, 1), S25, block_w=3)
     out = count_photo(st, tiny, IMG)
-    assert out[0].method == "default" and out[0].count == 22  # never fewer than the blocks seen
-    assert count_photo(st, tiny, IMG, CountSettings(min_block_size=0.001))[0].method == "blocks"
-    assert count_photo(st, edge_blocks(100, 1100, 3, 50), IMG, CountSettings(min_blocks=4))[0].method == "default"
+    assert out[0].method == "default" and out[0].count == 25  # an estimate is never below the blocks seen
+    loose = count_photo(st, tiny, IMG, CountSettings(min_block_size=0.001))
+    assert [(s.count, s.method) for s in loose] == [(25, "blocks")]
+    three = long_edge(100, 1100, 3, 1000 / 3)
+    assert [(s.count, s.method) for s in count_photo(st, three, IMG)] == [(5, "pairs")]
+    assert count_photo(st, three, IMG, CountSettings(min_blocks=4))[0].method == "default"
 
 
 def test_blocks_must_cover_the_stack_height():
-    st = [(100, 100, 400, 1100)]
-    half = edge_blocks(100, 1100, 10, 50)  # only the lower half of a tall stack was found
-    out = count_photo(st, half, IMG)
+    st = [STACK]
+    lower = face_edge(100, 1100, layout(1, 4, 0), S20)  # only the lower 5 of 11 layers were found
+    out = count_photo(st, lower, IMG)
     assert out[0].method == "default" and out[0].count == 20
-    assert count_photo(st, half, IMG, CountSettings(min_block_coverage=0.4))[0].method == "blocks"
+    out = count_photo(st, lower, IMG, CountSettings(min_block_coverage=0.4))
+    assert [(s.count, s.method) for s in out] == [(9, "blocks")]
 
 
 def test_only_one_edge_is_counted_when_both_edges_and_middle_are_detected():
-    st = (100, 100, 400, 1100)
-    left = edge_blocks(100, 1100, 20, 50)
-    middle = edge_blocks(240, 1100, 20, 50, zigzag=0)
-    right = edge_blocks(374, 1100, 19, 50, zigzag=-6)  # one block of the right edge missed
-    out = count_photo([st], right + left + middle, IMG)
-    assert out[0].count == 20 and out[0].method == "blocks"
+    left = face20(100)                       # x 100-166
+    middle = face20(220)                     # middle blocks of the face, x 220-286
+    right = face20(334)                      # x 334-400
+    del right[7]                             # one block of the right edge missed
+    out = count_photo([STACK], right + left + middle, IMG)
+    assert [(s.count, s.method, s.layers) for s in out] == [(20, "blocks", 11)]
     assert out[0].block_indices == list(range(19, 39))  # the left edge (input indices)
 
 
-def test_unassigned_blocks_form_a_separate_group():
-    st = (100, 100, 400, 1100)
-    blocks = edge_blocks(100, 1100, 10, 50) + [(1300, 500, 1320, 540), (1300, 550, 1320, 590)]
-    out = count_photo([st], blocks, IMG)
+def test_stray_unassigned_blocks_are_ignored():
+    blocks = face20() + [(1300, 500, 1330, 540), (1300, 600, 1330, 640), (1450, 200, 1480, 240)]
+    out = count_photo([STACK], blocks, IMG)
+    assert [(s.count, s.method, s.unassigned) for s in out] == [(20, "blocks", False)]
+
+
+def test_unassigned_column_of_four_or_more_is_reported():
+    column = long_edge(1300, 1100, 5, 100)      # a stack the detector missed: 5 blocks in a column
+    blocks = face20() + column + [(1500, 100, 1530, 140)]  # + one stray block
+    out = count_photo([STACK], blocks, IMG)
     assert len(out) == 2
     loose = out[1]
-    assert loose.unassigned and loose.box is None and loose.count == 2 and loose.method == "blocks"
-    assert loose.block_indices == [10, 11] and not loose.estimated
+    assert loose.unassigned and loose.box is None and loose.count == 5 and loose.method == "blocks"
+    assert loose.block_indices == list(range(20, 25)) and not loose.estimated
+    three = count_photo([STACK], face20() + column[:3], IMG)
+    assert len(three) == 1                      # 3 in a column: not reported
+
+
+def test_blocks_just_outside_the_box_are_adopted():
+    blocks = face20()
+    short_bottom = (100, 100, 400, 1100 - S20)  # box drawn one layer too short at the bottom
+    out = count_photo([short_bottom], blocks, IMG)
+    assert [(s.count, s.method, s.unassigned) for s in out] == [(20, "blocks", False)]
+    assert out[0].block_indices == list(range(20)) and out[0].box == short_bottom
+    short_top = (100, 100 + S20, 400, 1100)     # ... or at the top
+    assert [(s.count, s.method) for s in count_photo([short_top], blocks, IMG)] == [(20, "blocks")]
+    two_short = (100, 100, 400, 1100 - 2 * S20)  # two layers short: the nearer layer is adopted,
+    out = count_photo([two_short], blocks, IMG)   # the bottom single is too far below and ignored
+    assert out[0].block_indices == list(range(1, 20)) and len(out) == 1
 
 
 def test_notes_name_estimates_and_assumptions():
     items = [StackNoteItem(0, 1, 20, "blocks"), StackNoteItem(0, 2, 12, "height"), StackNoteItem(1, 3, 20, "default"),
-             StackNoteItem(1, 4, 7, "manual"), StackNoteItem(1, 5, 3, "blocks", unassigned=True)]
+             StackNoteItem(1, 4, 7, "manual"), StackNoteItem(1, 5, 4, "blocks", unassigned=True),
+             StackNoteItem(1, 6, 25, "pairs")]
     notes = stack_notes(items, multi_photo=True)
     text = " ".join(notes)
     assert "stack 2 in photo 1 (12)" in text and "ASSUMPTION, check it" in text and "stack 3 in photo 2 (20)" in text
-    assert "Set by the user: stack 4 in photo 2 (7)" in text and "3 block(s) in photo 2 were found outside" in text
+    assert "Counted from the long side" in text and "stack 6 in photo 2 (25)" in text
+    assert "Set by the user: stack 4 in photo 2 (7)" in text and "4 block(s) in photo 2 were found outside" in text
     assert "stack 1" not in text
     assert stack_notes([StackNoteItem(0, 1, 20, "blocks")], False) == []
 
@@ -291,7 +393,7 @@ def test_mock_stack_block_is_deterministic_and_exercises_all_methods(monkeypatch
                               [(d.box.x1, d.box.y1, d.box.x2, d.box.y2) for d in a.detections], img.size)
         methods |= {c.method for c in counted}
         assert not any(c.unassigned for c in counted)
-    assert methods == {"blocks", "height", "default"}
+    assert methods == {"blocks", "pairs", "height", "default"}
 
 
 # --------------------------------------------------------------------------- #
@@ -317,9 +419,15 @@ def test_analyze_stack_block_mock(client, monkeypatch):
         own = {d["id"] for d in p["detections"]}
         assert {b for s in p["stacks"] for b in s["block_ids"]} == own
         for s in p["stacks"]:
-            assert set(s) == {"id", "box", "confidence", "count", "method", "estimated", "block_ids"}
+            counted = s["method"] in ("blocks", "pairs")
+            assert set(s) == {"id", "box", "confidence", "count", "method", "estimated", "block_ids"} | (
+                {"layers"} if counted else set())
             assert s["estimated"] == (s["method"] in ("height", "default"))
-            assert s["method"] != "blocks" or s["count"] == len(s["block_ids"])
+            if s["method"] == "pairs":
+                assert s["count"] == 2 * s["layers"] - 1 == 2 * len(s["block_ids"]) - 1
+            if s["method"] == "blocks":
+                assert 2 * s["layers"] - 2 <= s["count"] <= 2 * s["layers"]
+                assert s["layers"] < len(s["block_ids"]) <= s["count"]
         assert all((d["type"], d["grade"]) == U for d in p["detections"])
     total = sum(p["count"] for p in body["photos"] if p["included"])
     unit = pricing.load_price_table()["unsorted_price"]
@@ -329,6 +437,8 @@ def test_analyze_stack_block_mock(client, monkeypatch):
     assert any("only counts pallets" in n for n in body["pricing"]["notes"])
     if any(s["method"] == "height" for p in body["photos"] for s in p["stacks"]):
         assert any(n.startswith("Estimated from the stack's height") for n in body["pricing"]["notes"])
+    if any(s["method"] == "pairs" for p in body["photos"] for s in p["stacks"]):
+        assert any(n.startswith("Counted from the long side") for n in body["pricing"]["notes"])
 
 
 def test_other_modes_have_no_stacks_key(client):
@@ -383,12 +493,14 @@ def test_reprice_photos_without_stacks_count_detections(client):
                       {"index": 1, "included": True, "detections": [{**d, "id": 3}], "stacks": []},
                       {"index": 2, "included": True, "detections": [],
                        "stacks": [{"id": 9, "count": 20, "method": "default"},
-                                  {"id": 10, "count": 4, "method": "blocks", "unassigned": True, "box": None}]}]}
+                                  {"id": 10, "count": 4, "method": "blocks", "unassigned": True, "box": None},
+                                  {"id": 11, "count": 25, "method": "pairs", "layers": 13}]}]}
     out = client.post("/api/reprice", json=req).json()
-    assert out["photos"] == [{"index": 0, "count": 2}, {"index": 1, "count": 1}, {"index": 2, "count": 24}]
-    assert out["summary"]["total"] == 27
+    assert out["photos"] == [{"index": 0, "count": 2}, {"index": 1, "count": 1}, {"index": 2, "count": 49}]
+    assert out["summary"]["total"] == 52
     notes = " ".join(out["pricing"]["notes"])
     assert "ASSUMPTION" in notes and "stack 9 in photo 3 (20)" in notes and "4 block(s) in photo 3" in notes
+    assert "Counted from the long side" in notes and "stack 11 in photo 3 (25)" in notes
 
 
 @pytest.mark.parametrize("stack, fragment", [
@@ -456,23 +568,29 @@ def test_startup_refuses_stack_block_without_unsorted_price(tmp_path, monkeypatc
 
 def test_yolo_stack_block_with_unassigned_blocks(client, monkeypatch):
     names = {0: "кубик", 1: "стопка"}
-    xyxy = [[100, 100, 400, 700]] + [[100, 700 - 30 * (k + 1), 125, 700 - 30 * k - 1] for k in range(20)] \
-        + [[900, 300, 925, 330], [900, 340, 925, 370]]
-    r = fake_result(xyxy, [0.9] * len(xyxy), [1] + [0] * 22, names=names)
+    edge = face_edge(100, 700, layout(1, 9, 1), 600 / 11, block_w=25)    # 20 = 1 + 9 pairs + 1
+    column = long_edge(900, 700, 5, 80, block_w=25)                       # a stack without a box
+    stray = [(600, 100, 625, 125)]                                        # ignored
+    xyxy = [[100, 100, 400, 700]] + [list(b) for b in edge + column + stray]
+    r = fake_result(xyxy, [0.9] * len(xyxy), [1] + [0] * (len(xyxy) - 1), names=names)
     detector.set_model(NamedFakeYOLO(r, names), version="pallet.pt:sb")
     body = client.post("/api/analyze", files={"photos": ("a.jpg", encode(Image.new("RGB", (1000, 800))), "image/jpeg")}).json()
     st = body["photos"][0]["stacks"]
-    assert [(s["count"], s["method"]) for s in st] == [(20, "blocks"), (2, "blocks")]
-    assert st[1] == {"id": 2, "box": None, "confidence": None, "count": 2, "method": "blocks", "estimated": False,
-                     "block_ids": [21, 22], "unassigned": True}
-    assert body["photos"][0]["count"] == 22 and body["summary"]["total"] == 22
-    assert any("outside every detected stack" in n for n in body["pricing"]["notes"])
+    assert [(s["count"], s["method"]) for s in st] == [(20, "blocks"), (5, "blocks")]
+    assert st[0]["layers"] == 11 and st[0]["block_ids"] == list(range(1, 21))
+    stray_id = next(d["id"] for d in body["photos"][0]["detections"] if d["box"]["x1"] == 600)
+    assert stray_id not in st[1]["block_ids"]
+    assert st[1] == {"id": 2, "box": None, "confidence": None, "count": 5, "method": "blocks", "estimated": False,
+                     "block_ids": st[1]["block_ids"], "unassigned": True}
+    assert len(st[1]["block_ids"]) == 5
+    assert body["photos"][0]["count"] == 25 and body["summary"]["total"] == 25
+    assert any("5 block(s) were found outside every detected stack" in n for n in body["pricing"]["notes"])
     assert isinstance(FakeYOLO, type)
 
 
 # --------------------------------------------------------------------------- #
 # Real Ultralytics NMS (skipped without the `ml` extra): class-agnostic NMS must keep every small
-# block inside a big stack box, and blocks of a side-view pair that touch or overlap a little.
+# block inside a big stack box, and the two blocks of a pair that touch or overlap a little.
 # --------------------------------------------------------------------------- #
 def _nms(boxes, classes, scores):
     torch = pytest.importorskip("torch")
@@ -487,9 +605,10 @@ def _nms(boxes, classes, scores):
 
 
 @pytest.mark.parametrize("blocks, kept", [
-    (edge_blocks(100, 1100, 20, 50), 21),                       # long face, zigzag, 1 px apart
-    (edge_blocks(100, 1100, 25, 40, zigzag=0, gap=0), 26),      # short face: blocks touching
-    (edge_blocks(100, 1100, 25, 40, zigzag=0, gap=-6), 26),     # short face: 6 px overlap (IoU ~0.08)
+    (long_edge(100, 1100, 13, S25), 14),                                  # long face: one per layer
+    (face_edge(100, 1100, layout(1, 9, 1), S20), 21),                     # short face: pairs side by side
+    (face_edge(100, 1100, layout(0, 12, 1), S25, dx=30), 26),             # pair blocks touching
+    (face_edge(100, 1100, layout(0, 12, 1), S25, dx=26), 26),             # 4 px overlap (IoU ~0.07)
 ])
 def test_real_ultralytics_agnostic_nms_keeps_blocks_in_stack(blocks, kept):
     stack = (90, 80, 420, 1110)

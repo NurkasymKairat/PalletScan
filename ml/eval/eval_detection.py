@@ -4,8 +4,9 @@
 Modes (chosen automatically, or --count-only to force count-only):
   stack_block  stack + edge-block labels or model: pallets per photo are counted with the server's
                own function (backend/app/stacks.py) from the predicted stacks and blocks, and
-               compared with the blocks per labelled stack and with trader counts; broken down
-               by how the photo was counted (blocks / height / assumed full) and by stack size
+               compared with the labels counted the same way (each labelled edge read as layers)
+               and with trader counts (the ground truth for counts); broken down by how the
+               photo was counted (blocks / long side / height / assumed full) and by stack size
                and photo resolution; box precision/recall separately for stack and block
                (see eval/stack_block.py).
   count-only   the model or the labels have no classes (one-class `pallet` dataset, a
@@ -119,7 +120,7 @@ def run_stack_block(entries: list[dict], iou_thr: float, min_conf: float, counts
     m.update(mode_reason=reason, min_confidence=min_conf, test_dir=str(test_dir),
              count_settings={"full_stack_size": settings.full_stack_size, "min_blocks": settings.min_blocks,
                              "min_block_size": settings.min_block_size,
-                             "min_block_coverage": settings.min_block_coverage})
+                             "min_block_coverage": settings.min_block_coverage, "pair_share": settings.pair_share})
     return m
 
 

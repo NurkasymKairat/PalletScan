@@ -13,7 +13,7 @@ import type {
   RepriceResponse,
   Stack,
 } from './types/api';
-import { numberStackBlocks, orderStacks, parseStackCount } from './utils/stacks';
+import { methodText, numberStackBlocks, orderStacks, parseStackCount } from './utils/stacks';
 
 const FLAT_PRICE = 2300;
 
@@ -26,16 +26,30 @@ const block = (id: number, box: Box): Detection => ({
 });
 
 /**
- * One stack at x with `n` edge blocks (zigzag), listed TOP-DOWN on purpose so the bottom-up
- * numbering is really computed. Pallet height 40 px, bottom at y = 900.
+ * Pallets per layer, bottom up, of a stack of `n` nested pairs seen from the short face / a
+ * corner: a single pallet at the bottom when `n` is odd, then pairs (two blocks side by side).
+ */
+function pairLayers(n: number): number[] {
+  return [...(n % 2 ? [1] : []), ...Array<number>(Math.floor(n / 2)).fill(2)];
+}
+
+/**
+ * One stack at x with `n` edge blocks seen from a corner (see pairLayers), listed TOP-DOWN and
+ * right to left on purpose so the bottom-up numbering is really computed. The stack is n x 40 px
+ * high, bottom at y = 900; blocks are 30 px wide, centred in their layer, a pair 36 px apart.
  */
 function stackWithBlocks(stackId: number, firstBlockId: number, x: number, n: number, count = n) {
-  const blocks: Detection[] = Array.from({ length: n }, (_, i) => {
-    const level = n - 1 - i; // 0 = bottom pallet
-    const bx = x + (level % 2 ? 12 : 0);
-    const y2 = 900 - level * 40;
-    return block(firstBlockId + i, { x1: bx, y1: y2 - 30, x2: bx + 30, y2 });
+  const layers = pairLayers(n);
+  const step = (n * 40) / layers.length;
+  const boxes: Box[] = [];
+  layers.forEach((seen, k) => {
+    const cy = 900 - (k + 0.5) * step;
+    for (let m = 0; m < seen; m += 1) {
+      const bx = x + m * 36;
+      boxes.push({ x1: bx, y1: cy - 0.225 * step, x2: bx + 30, y2: cy + 0.225 * step });
+    }
   });
+  const blocks: Detection[] = boxes.reverse().map((b, i) => block(firstBlockId + i, b));
   const stack: Stack = {
     id: stackId,
     box: { x1: x - 5, y1: 900 - n * 40 - 5, x2: x + 300, y2: 905 },
@@ -44,6 +58,7 @@ function stackWithBlocks(stackId: number, firstBlockId: number, x: number, n: nu
     method: 'blocks',
     estimated: false,
     block_ids: blocks.map((b) => b.id),
+    layers: layers.length,
   };
   return { stack, blocks };
 }
@@ -406,10 +421,15 @@ describe('stack_block mode', () => {
   });
 
   it('Labels toggles block numbers but not stack chips; tiny blocks show every 5th number', async () => {
-    // 20 blocks of 20 x 20 image px -> 5 px on screen at 0.25 scale.
-    const blocks = Array.from({ length: 20 }, (_, i) =>
-      block(i + 1, { x1: 100, y1: 1900 - i * 90, x2: 120, y2: 1920 - i * 90 }),
-    );
+    // A stack of 20 seen from a corner: single + 9 pairs + single (11 layers), blocks bottom up
+    // and left to right; 20 x 20 image px -> 5 px on screen at 0.25 scale.
+    const step = 1780 / 11;
+    const blocks = [1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1]
+      .flatMap((seen, k) => Array.from({ length: seen }, (_, m) => ({ k, m })))
+      .map(({ k, m }, i) => {
+        const cy = 1930 - (k + 0.5) * step;
+        return block(i + 1, { x1: 100 + m * 24, y1: cy - 10, x2: 120 + m * 24, y2: cy + 10 });
+      });
     const stacks: Stack[] = [
       {
         id: 1,
@@ -444,6 +464,64 @@ describe('stack_block mode', () => {
     // Hover still shows the number of the block under the pointer.
     fireEvent.mouseEnter(screen.getByTestId('block-marker-3'));
     expect(screen.getByTestId('block-number-3')).toHaveTextContent('3');
+  });
+
+  it('a stack counted from the long side (method pairs): counted, not estimated, layers shown', async () => {
+    // Long face of a truck stack of 25: one block per layer, 13 layers -> 2 x 13 - 1.
+    const blocks = Array.from({ length: 13 }, (_, k) =>
+      block(k + 1, { x1: 100, y1: 860 - k * 60, x2: 130, y2: 887 - k * 60 }),
+    );
+    const longSide: Stack = {
+      id: 1,
+      box: { x1: 95, y1: 115, x2: 600, y2: 905 },
+      confidence: 0.9,
+      count: 25,
+      method: 'pairs',
+      estimated: false,
+      block_ids: blocks.map((b) => b.id),
+      layers: 13,
+    };
+    const photo: PhotoResult = {
+      index: 0,
+      filename: 'truck.jpg',
+      image: { width: 1280, height: 960 },
+      // Two blocks of the other edge of the stack: found, but only one edge is counted.
+      detections: [...blocks, block(20, { x1: 560, y1: 860, x2: 590, y2: 887 }), block(21, { x1: 560, y1: 800, x2: 590, y2: 827 })],
+      stacks: [longSide],
+      count: 25,
+      included: true,
+      duplicate_of: null,
+    };
+    await analyzeWith([jpeg('truck.jpg')], stackResponse([photo]));
+    layoutImages();
+    const box = screen.getByTestId('stack-box-1');
+    expect(box).toHaveAttribute('data-method', 'pairs');
+    expect(box).toHaveAttribute('data-estimated', 'false');
+    expect(box.style.borderStyle).toBe('solid');
+    expect(box).toHaveAttribute('title', 'Stack 1 · 25 (counted from the long side, ±1)');
+    expect(screen.getByTestId('stack-chip-1')).toHaveTextContent('Stack 1 · 25');
+    expect(screen.getByTestId('stack-chip-1')).not.toHaveTextContent('≈');
+    expect(screen.getByTestId('stack-row-1')).toHaveTextContent(
+      'Stack 1 – 25 (counted from the long side: 13 layers × 2 − 1, ±1)',
+    );
+    expect(screen.getByTestId('stack-breakdown')).toHaveTextContent('1 stack · 1 counted');
+    expect(screen.getByTestId('block-marker-13')).toHaveAttribute('data-number', '13');
+    expect(screen.getByText(/each number is a layer of two pallets/)).toBeInTheDocument();
+    expect(screen.getByTestId('block-marker-20')).toHaveAttribute(
+      'title',
+      'Block not counted (another edge of a stack, or a stray block)',
+    );
+    expect(screen.getByTestId('uncounted-note')).toHaveTextContent(
+      '2 blocks are not counted (grey on the photo): only one edge of each stack is counted',
+    );
+    expect(screen.queryByTestId('unassigned-note')).not.toBeInTheDocument();
+  });
+
+  it('utility: method texts', () => {
+    expect(methodText('blocks')).toBe('counted by blocks');
+    expect(methodText('pairs')).toBe('counted from the long side, ±1');
+    expect(methodText('pairs', 11)).toBe('counted from the long side: 11 layers × 2 − 1, ±1');
+    expect(methodText('height')).toBe('estimated from height');
   });
 
   it('infers stack_block when model_mode is absent and a photo has stacks', async () => {

@@ -89,8 +89,8 @@ interface BlockInfo {
 /**
  * Photo overlay for the `stack_block` model: every stack as an outlined box with an always
  * visible chip ("Stack 2 · 20"; dashed amber and "≈" when estimated), and its edge blocks as
- * small markers numbered bottom to top so the count can be checked by eye. Blocks outside any
- * stack are grey and unnumbered.
+ * small markers numbered bottom to top so the count can be checked by eye (from the long side,
+ * one number per layer of two pallets). Blocks outside any stack are grey and unnumbered.
  */
 export function StackOverlay({
   imageUrl,
@@ -130,6 +130,10 @@ export function StackOverlay({
 
   const realStacks = stacks.filter((s) => !s.stack.unassigned);
   const unassignedCount = detections.filter((d) => !blockInfo.has(d.id)).length;
+  const unassignedIds = useMemo(
+    () => new Set(stacks.filter((s) => s.stack.unassigned).flatMap((s) => s.stack.block_ids)),
+    [stacks],
+  );
   const hasEstimated = realStacks.some((s) => s.stack.estimated);
 
   return (
@@ -171,7 +175,7 @@ export function StackOverlay({
           {unassignedCount > 0 && (
             <span className="inline-flex items-center gap-1.5" data-testid="legend-unassigned">
               <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true" />
-              Outside stacks
+              Not on a counted edge
             </span>
           )}
         </div>
@@ -217,7 +221,15 @@ export function StackOverlay({
             const countText = stackCountText(stack);
             const longChip = p.width === null || p.width >= MIN_LONG_CHIP_WIDTH_PX;
             const chipAbove = p.top === null || p.top >= CHIP_HEIGHT_PX;
-            const fullLabel = `Stack ${number} · ${countText}${stack.method === 'manual' ? ' (set by you)' : estimated ? ' (estimated)' : ''}`;
+            const fullLabel = `Stack ${number} · ${countText}${
+              stack.method === 'manual'
+                ? ' (set by you)'
+                : stack.method === 'pairs'
+                  ? ' (counted from the long side, ±1)'
+                  : estimated
+                    ? ' (estimated)'
+                    : ''
+            }`;
             return (
               <div
                 key={stack.id}
@@ -279,7 +291,9 @@ export function StackOverlay({
             const floating = isActive && !fits;
             const title = inStack
               ? `Block ${info.number} of stack ${info.stackNumber}`
-              : 'Block outside any stack';
+              : unassignedIds.has(det.id)
+                ? 'Block outside any stack'
+                : 'Block not counted (another edge of a stack, or a stray block)';
             return (
               <div
                 key={det.id}
@@ -334,7 +348,10 @@ export function StackOverlay({
 
       <p className="text-xs text-slate-500">
         {detections.length === 0 && 'No edge blocks were found in this photo. '}
-        Blocks are numbered from the bottom of each stack. Original resolution: {imageInfo.width} ×{' '}
+        Blocks are numbered from the bottom of each stack
+        {realStacks.some((s) => s.stack.method === 'pairs') &&
+          ' (on a stack counted from the long side, each number is a layer of two pallets)'}
+        . Original resolution: {imageInfo.width} ×{' '}
         {imageInfo.height} px
         {measured &&
           ` · Displayed at ${Math.round(placement.width)} × ${Math.round(placement.height)} px`}

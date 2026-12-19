@@ -29,8 +29,9 @@ export function orderStacks(stacks: readonly Stack[] | undefined): NumberedStack
 }
 
 /**
- * Numbers 1..k for the blocks of one stack, bottom to top (the way a stack is counted from the
- * ground up, so the top block's number equals the count of a fully counted stack).
+ * Numbers 1..k for the blocks of one stack, bottom to top and left to right within a layer (the
+ * way a stack is counted from the ground up: on a short face / corner with every block found, the
+ * top block's number equals the count; from the long side each number is one layer).
  * Block ids that are not among `detections` are skipped. Returns detection id -> number.
  */
 export function numberStackBlocks(
@@ -48,11 +49,15 @@ export function numberStackBlocks(
   return new Map(blocks.map((d, i) => [d.id, i + 1]));
 }
 
-/** "counted by blocks" etc. for a stack's method. */
-export function methodText(method: StackMethod | string): string {
+/** "counted by blocks" etc. for a stack's method (`layers`: of the counted edge, if known). */
+export function methodText(method: StackMethod | string, layers?: number | null): string {
   switch (method) {
     case 'blocks':
       return 'counted by blocks';
+    case 'pairs':
+      return layers
+        ? `counted from the long side: ${layers} layers × 2 − 1, ±1`
+        : 'counted from the long side, ±1';
     case 'height':
       return 'estimated from height';
     case 'default':

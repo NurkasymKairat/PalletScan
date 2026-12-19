@@ -16,7 +16,8 @@ interface StackListProps {
   /** The server's original stacks, by stack id (for "reset"). */
   originalStacks: ReadonlyMap<number, Stack>;
   /** Number of block detections of the photo that are in no stack's `block_ids`. */
-  unassignedBlocks: number;
+  /** Blocks in no stack's list (another edge of a stack, or stray blocks): not counted. */
+  uncountedBlocks: number;
   activeStackId: number | null;
   onActiveStackChange: (id: number | null) => void;
   onCountChange: (stackId: number, count: number) => void;
@@ -29,7 +30,7 @@ export const stackInputId = (stackId: number) => `stack-count-${stackId}`;
 export function StackList({
   stacks,
   originalStacks,
-  unassignedBlocks,
+  uncountedBlocks,
   activeStackId,
   onActiveStackChange,
   onCountChange,
@@ -60,10 +61,11 @@ export function StackList({
           />
         ))}
       </ul>
-      {unassignedBlocks > 0 && !stacks.some((s) => s.stack.unassigned) && (
-        <p className="text-xs text-slate-500" data-testid="unassigned-note">
-          {unassignedBlocks} block{unassignedBlocks === 1 ? ' was' : 's were'} found outside any
-          stack (grey on the photo) and {unassignedBlocks === 1 ? 'is' : 'are'} not counted.
+      {uncountedBlocks > 0 && (
+        <p className="text-xs text-slate-500" data-testid="uncounted-note">
+          {uncountedBlocks} block{uncountedBlocks === 1 ? ' is' : 's are'} not counted (grey on the
+          photo): only one edge of each stack is counted, and stray blocks outside every stack are
+          ignored.
         </p>
       )}
     </div>
@@ -99,7 +101,7 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
 
   const detail = stack.unassigned
     ? `${stack.block_ids.length} block${stack.block_ids.length === 1 ? '' : 's'}${stack.method === 'manual' ? ', set by you' : ''}`
-    : methodText(stack.method);
+    : methodText(stack.method, stack.layers);
 
   return (
     <li

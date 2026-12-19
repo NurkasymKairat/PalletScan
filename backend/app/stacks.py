@@ -1,25 +1,35 @@
 """Stack + edge-block counting (model mode ``stack_block``). Pure functions, no I/O.
 
-Domain (from the trader who owns the pallets):
-* Used pallets are stacked in NESTED PAIRS, so one visual "layer" of a stack is 2 pallets and
-  one box per pallet does not work (the boxes of a pair coincide).
-* Every pallet has exactly ONE corner/end block on a given vertical edge of the stack. Seen
-  from the long face the blocks of a pair zigzag (outer, slightly inner, ...); seen from the
-  short face they sit almost exactly on top of each other. Either way: blocks on one edge =
-  pallets in the stack.
+Domain (from the trader who owns the pallets, checked on his photos with known counts):
+* Used pallets are stacked in NESTED PAIRS (lower pallet upside down, upper one face up, shifted),
+  so one visual "layer" of a stack is 2 pallets and one box per pallet does not work. A stack
+  often starts and/or ends with a single pallet: a yard stack of 20 is 1 + 9 pairs + 1 (11
+  layers), a truck stack of 25 is 12 pairs + 1 (13 layers).
+* Every pallet has exactly ONE corner block on a given vertical edge of the stack. Seen from the
+  short (800 mm) face or from a corner, the two blocks of a pair stand SIDE BY SIDE at the same
+  height. Seen from the long face only ONE block per pair is visible on the edge (the partner's
+  block is recessed behind it).
 
-The detector finds ``stack`` boxes (one per front-row stack) and ``block`` boxes (one per edge
-block on one chosen edge). ``count_photo`` turns them into a count per stack:
+The detector finds ``stack`` boxes (one per front-row stack) and ``block`` boxes (edge blocks).
+``count_photo`` turns them into a count per stack:
 
 1. every block goes to the stack whose box contains the block centre (ties: the smallest such
-   box); blocks in no stack form one "unassigned" group, counted separately with a note.
-   Within a stack only ONE edge is counted: the blocks are grouped into vertical columns and the
-   column with the most blocks is the counted edge (a detector easily finds the blocks of the other
-   edge or the middle blocks too, since they look alike; the trader counts one edge);
-2. ``blocks``: the stack has at least ``min_blocks`` blocks, their median size (shorter side) is
-   at least ``min_block_size`` x the image's longer side, and they cover at least
-   ``min_block_coverage`` of the stack box's height (bottom block to top block; a far stack whose
-   upper blocks were missed is not trusted) -> count = number of blocks;
+   box). A block just above/below a stack box (the box was drawn too short) is adopted by that
+   stack. Blocks in no stack are counted only when they form a column of their own (a stack the
+   detector missed); stray ones are ignored.
+   Within a stack only ONE edge is counted: the blocks are grouped by x into edges and the edge
+   with the most blocks is used (a detector also finds the other edge or the middle blocks);
+2. the blocks of that edge are grouped into LAYERS by height (``edge_count``). The number of
+   layers is the edge's height divided by the typical layer step, so one missed block inside the
+   edge does not lose a layer.
+   * ``blocks``: at least ``pair_share`` of the layers show two blocks side by side (short face /
+     corner view) -> count = 2 per inner layer + the blocks seen on the top and bottom layers
+     (1 or 2 each; this is how the trader counts);
+   * ``pairs``: mostly one block per layer (long face) -> count = 2 x layers - 1 (one single
+     pallet assumed; can be off by one);
+   both only when the edge is reliable: at least ``min_blocks`` blocks, median size (shorter
+   side) at least ``min_block_size`` x the image's longer side, spanning at least
+   ``min_block_coverage`` of the stack box's height;
 3. ``height``: otherwise, estimated from the stacks of the SAME photo counted by blocks
    (see ``height_ratio``); never less than the blocks actually seen on that stack;
 4. ``default``: no stack of the photo was counted by blocks -> ``full_stack_size`` (a weak
@@ -35,7 +45,8 @@ from dataclasses import dataclass, field
 
 BoxT = tuple[float, float, float, float]  # x1, y1, x2, y2 in pixels
 
-METHODS = ("blocks", "height", "default", "manual")
+METHODS = ("blocks", "pairs", "height", "default", "manual")
+BLOCK_METHODS = ("blocks", "pairs")  # counted from the stack's own edge blocks
 ESTIMATED_METHODS = ("height", "default")
 
 DEFAULT_FULL_STACK_SIZE = 20
@@ -45,6 +56,18 @@ DEFAULT_MIN_BLOCKS = 2
 DEFAULT_MIN_BLOCK_SIZE = 0.006
 # The counted blocks must span this share of the stack box's height (a full edge spans ~0.9).
 DEFAULT_MIN_BLOCK_COVERAGE = 0.6
+# Blocks whose centres are further apart (in x) than this many median block widths belong to
+# different edges of the stack (the two blocks of a pair stand ~1 width apart).
+EDGE_GAP_WIDTHS = 1.8
+# Block centres further apart (in y) than this many median block heights are different layers.
+LAYER_GAP_HEIGHTS = 1.0
+# Share of layers with two blocks side by side from which the edge is read as "pairs visible".
+DEFAULT_PAIR_SHARE = 0.3
+# A block outside every stack box joins the stack above/below it when its centre is within this
+# many block heights of the box (the detector drew the box a layer too short).
+ADOPT_HEIGHTS = 1.2
+# Blocks outside every stack are counted only as a column of at least this many.
+MIN_LOOSE_COLUMN = 4
 # Bottom edges within this share of the reference stack's height = same distance from the camera.
 SAME_DEPTH_TOL = 0.2
 
@@ -55,6 +78,7 @@ class CountSettings:
     min_blocks: int = DEFAULT_MIN_BLOCKS
     min_block_size: float = DEFAULT_MIN_BLOCK_SIZE
     min_block_coverage: float = DEFAULT_MIN_BLOCK_COVERAGE
+    pair_share: float = DEFAULT_PAIR_SHARE
 
 
 @dataclass
@@ -70,6 +94,7 @@ class StackCount:
     method: str
     block_indices: list[int] = field(default_factory=list)
     unassigned: bool = False
+    layers: int | None = None  # layers of the counted edge (methods blocks / pairs)
 
     @property
     def estimated(self) -> bool:
@@ -100,28 +125,112 @@ def assign_blocks(stacks: Sequence[BoxT], blocks: Sequence[BoxT]) -> tuple[list[
     return per_stack, unassigned
 
 
-def edge_blocks(stack: BoxT, blocks: Sequence[BoxT], indices: Sequence[int]) -> list[int]:
-    """The blocks of the counted edge.
+def _cx(b: BoxT) -> float:
+    return (b[0] + b[2]) / 2
 
-    The stack's blocks are grouped into vertical columns: sorted by centre x, a new column starts
-    where the gap to the previous centre is more than the median block width (the zigzag of a
-    nested pair shifts a block by less than its width, so one edge stays one column). The column
-    with the most blocks is counted (the leftmost on a tie). With one labelled edge this is simply
-    all blocks of the stack; a detector that also finds the other edge or the middle blocks still
-    gives one count per pallet."""
-    if len(indices) <= 1:
-        return list(indices)
-    order = sorted(indices, key=lambda j: (blocks[j][0] + blocks[j][2]) / 2)
+
+def _cy(b: BoxT) -> float:
+    return (b[1] + b[3]) / 2
+
+
+def _x_groups(blocks: Sequence[BoxT], indices: Sequence[int]) -> list[list[int]]:
+    """Blocks grouped into edges: sorted by centre x, a new group starts where the gap to the
+    previous centre is more than EDGE_GAP_WIDTHS x the median block width."""
+    if not indices:
+        return []
+    order = sorted(indices, key=lambda j: (_cx(blocks[j]), j))
     width = statistics.median(blocks[j][2] - blocks[j][0] for j in order)
-    columns: list[list[int]] = [[order[0]]]
+    groups: list[list[int]] = [[order[0]]]
     for prev, j in zip(order, order[1:]):
-        gap = (blocks[j][0] + blocks[j][2]) / 2 - (blocks[prev][0] + blocks[prev][2]) / 2
-        if gap > width:
-            columns.append([j])
+        if _cx(blocks[j]) - _cx(blocks[prev]) > EDGE_GAP_WIDTHS * width:
+            groups.append([j])
         else:
-            columns[-1].append(j)
-    best = max(columns, key=len)  # max() keeps the first (leftmost) on a tie
-    return sorted(best)
+            groups[-1].append(j)
+    return groups
+
+
+def edge_blocks(stack: BoxT, blocks: Sequence[BoxT], indices: Sequence[int]) -> list[int]:
+    """The blocks of the counted edge: the x-group with the most blocks (the leftmost on a tie).
+    The two blocks of a nested pair stand about one block width apart, so they stay in one
+    group; the other edge of the stack and the middle blocks are further away."""
+    groups = _x_groups(blocks, indices)
+    if not groups:
+        return []
+    return sorted(max(groups, key=len))  # max() keeps the first (leftmost) on a tie
+
+
+@dataclass(frozen=True)
+class EdgeCount:
+    count: int
+    layers: int
+    pairs_visible: bool  # True: two blocks per layer seen (method blocks); False: method pairs
+
+
+def edge_count(blocks: Sequence[BoxT], indices: Sequence[int],
+               pair_share: float = DEFAULT_PAIR_SHARE) -> EdgeCount:
+    """Pallets on one edge of a stack from its blocks (see the module docstring, step 2)."""
+    if not indices:
+        return EdgeCount(0, 0, False)
+    order = sorted(indices, key=lambda j: (_cy(blocks[j]), j))
+    bh = statistics.median(blocks[j][3] - blocks[j][1] for j in order)
+    bw = statistics.median(blocks[j][2] - blocks[j][0] for j in order)
+    layers: list[list[int]] = [[order[0]]]
+    for prev, j in zip(order, order[1:]):
+        if _cy(blocks[j]) - _cy(blocks[prev]) > LAYER_GAP_HEIGHTS * bh:
+            layers.append([j])
+        else:
+            layers[-1].append(j)
+
+    def seen(layer: list[int]) -> int:  # 1 or 2 blocks side by side
+        xs = sorted(_cx(blocks[j]) for j in layer)
+        return 2 if any(b - a > 0.5 * bw for a, b in zip(xs, xs[1:])) else 1
+
+    per_layer = [seen(layer) for layer in layers]
+    centres = [sum(_cy(blocks[j]) for j in layer) / len(layer) for layer in layers]
+    n_layers = len(layers)
+    if n_layers >= 3:  # layers from the edge's height / typical step: a missed block keeps its layer
+        step = statistics.median(b - a for a, b in zip(centres, centres[1:]))
+        if step > 0:
+            n_layers = max(2, int(round((centres[-1] - centres[0]) / step)) + 1)
+    pairs_visible = len(layers) >= 2 and sum(k == 2 for k in per_layer) / len(layers) >= pair_share
+    if pairs_visible:
+        count = per_layer[0] + per_layer[-1] + 2 * (n_layers - 2)
+    else:
+        count = max(1, 2 * n_layers - 1)
+    return EdgeCount(max(count, 1), n_layers, pairs_visible)
+
+
+def adopt_blocks(stacks: Sequence[BoxT], blocks: Sequence[BoxT], per_stack: list[list[int]],
+                 unassigned: list[int]) -> tuple[list[BoxT], list[int]]:
+    """Blocks just above/below a stack box that already has blocks join that stack (in place in
+    `per_stack`). Returns the stack boxes grown to include them and the still unassigned blocks."""
+    grown = [list(s) for s in stacks]
+    left = list(unassigned)
+    changed = True
+    while changed:
+        changed = False
+        for j in list(left):
+            b = blocks[j]
+            cx, cy, bh = _cx(b), _cy(b), b[3] - b[1]
+            for i, s in enumerate(grown):
+                if not per_stack[i] or not (s[0] <= cx <= s[2]):
+                    continue
+                if cy > s[1] and cy - s[3] <= ADOPT_HEIGHTS * bh:
+                    s[3] = max(s[3], b[3])
+                elif cy < s[3] and s[1] - cy <= ADOPT_HEIGHTS * bh:
+                    s[1] = min(s[1], b[1])
+                else:
+                    continue
+                per_stack[i].append(j)
+                left.remove(j)
+                changed = True
+                break
+    return [tuple(s) for s in grown], left
+
+
+def loose_columns(blocks: Sequence[BoxT], unassigned: Sequence[int]) -> list[int]:
+    """Unassigned blocks that form a column (probably a stack the detector missed)."""
+    return sorted(j for g in _x_groups(blocks, unassigned) if len(g) >= MIN_LOOSE_COLUMN for j in g)
 
 
 def blocks_reliable(blocks: Sequence[BoxT], image_size: tuple[int, int], settings: CountSettings,
@@ -172,27 +281,34 @@ def count_photo(stacks: Sequence[BoxT], blocks: Sequence[BoxT], image_size: tupl
     some blocks fall in no stack box."""
     settings = settings or CountSettings()
     per_stack, unassigned = assign_blocks(stacks, blocks)
-    per_stack = [edge_blocks(stacks[i], blocks, idx) for i, idx in enumerate(per_stack)]
+    grown, unassigned = adopt_blocks(stacks, blocks, per_stack, unassigned)
+    per_stack = [edge_blocks(grown[i], blocks, idx) for i, idx in enumerate(per_stack)]
     confs = list(stack_confidences) if stack_confidences is not None else [None] * len(stacks)
-    reliable = [blocks_reliable([blocks[j] for j in idx], image_size, settings, stacks[i])
-                for i, idx in enumerate(per_stack)]
-    refs = [i for i, ok in enumerate(reliable) if ok]
+    edges: list[EdgeCount | None] = [
+        edge_count(blocks, idx, settings.pair_share)
+        if blocks_reliable([blocks[j] for j in idx], image_size, settings, grown[i]) else None
+        for i, idx in enumerate(per_stack)]
+    refs = [i for i, e in enumerate(edges) if e is not None]
     out: list[StackCount] = []
     for i, box in enumerate(stacks):
         idx = per_stack[i]
-        if reliable[i]:
-            count, method = len(idx), "blocks"
+        edge = edges[i]
+        layers = None
+        if edge is not None:
+            count, method, layers = edge.count, ("blocks" if edge.pairs_visible else "pairs"), edge.layers
         elif refs:
-            estimates = [len(per_stack[r]) * height_ratio(box, stacks[r]) for r in refs]
+            estimates = [edges[r].count * height_ratio(box, stacks[r]) for r in refs]
             count, method = max(1, int(round(statistics.median(estimates)))), "height"
         else:
             count, method = int(settings.full_stack_size), "default"
-        count = max(count, len(idx))  # never fewer than the blocks actually seen
+        if edge is None:
+            count = max(count, len(idx))  # an estimate is never below the blocks actually seen
         out.append(StackCount(stack_index=i, box=tuple(box), confidence=confs[i], count=count,
-                              method=method, block_indices=list(idx)))
-    if unassigned:
-        out.append(StackCount(stack_index=None, box=None, confidence=None, count=len(unassigned),
-                              method="blocks", block_indices=list(unassigned), unassigned=True))
+                              method=method, block_indices=list(idx), layers=layers))
+    loose = loose_columns(blocks, unassigned)
+    if loose:
+        out.append(StackCount(stack_index=None, box=None, confidence=None, count=len(loose),
+                              method="blocks", block_indices=loose, unassigned=True))
     return out
 
 
@@ -218,8 +334,14 @@ def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool) -> list[str]:
     notes: list[str] = []
     height = [i for i in items if not i.unassigned and i.method == "height"]
     default = [i for i in items if not i.unassigned and i.method == "default"]
+    pairs = [i for i in items if not i.unassigned and i.method == "pairs"]
     manual = [i for i in items if i.method == "manual"]
     loose = [i for i in items if i.unassigned and i.method != "manual"]
+    if pairs:
+        notes.append(
+            "Counted from the long side, where one block per pair of pallets is visible (2 x layers - 1; "
+            "can be off by one): " + ", ".join(f"{_where(i, multi_photo)} ({i.count})" for i in pairs) + "."
+        )
     if height:
         notes.append(
             "Estimated from the stack's height, compared with stacks counted block by block in the same "

@@ -16,17 +16,34 @@ from pallet_classes import CLASS_NAMES, class_names, mode_of_names, stack_block_
 W, H = 400, 300
 
 
+# Pallets per layer, bottom up (nested pairs): what one labelled edge of a stack shows.
+L20 = [1] + [2] * 9 + [1]       # yard stack of 20, short face / corner: 20 blocks, 11 layers
+L18 = [2] * 9                   # 18, nine pairs
+L10 = [1] + [2] * 4 + [1]       # 10
+LONG25 = [1] * 13               # truck stack of 25 seen from the long face: 13 blocks -> 2 x 13 - 1
+
+
+def edge_px(x1, y1, y2, layers, w=12):
+    """Pixel boxes of one labelled edge (left edge of a stack from y1 to y2): each layer's blocks
+    centred in the layer, 0.45 x the layer step high; a pair's two blocks side by side."""
+    step = (y2 - y1) / max(len(layers), 1)
+    out = []
+    for k, seen in enumerate(layers):
+        cy = y2 - (k + 0.5) * step
+        for m in range(seen):
+            bx = x1 + 2 + m * 1.2 * w
+            out.append((bx, cy - 0.225 * step, bx + w, cy + 0.225 * step))
+    return out
+
+
 def _stack_labels(stacks):
-    """stacks: list of (x1, y1, x2, y2, n_blocks) in pixels -> (stack cls, block cls) label lines with
-    stack=STACK, block=BLOCK placeholders; blocks on the left edge, zigzag."""
+    """stacks: list of (x1, y1, x2, y2, layers) in pixels -> (stack cls, block cls) label lines with
+    stack=STACK, block=BLOCK placeholders; one labelled edge (left), see edge_px."""
     lines = []
-    for x1, y1, x2, y2, n in stacks:
+    for x1, y1, x2, y2, layers in stacks:
         lines.append(("S", ((x1 + x2) / 2 / W, (y1 + y2) / 2 / H, (x2 - x1) / W, (y2 - y1) / H)))
-        ph = (y2 - y1) / max(n, 1)
-        for k in range(n):
-            bx = x1 + (4 if k % 2 else 0)
-            by2 = y2 - k * ph
-            lines.append(("B", ((bx + 6) / W, (by2 - ph / 2) / H, 12 / W, (ph - 1) / H)))
+        for bx1, by1, bx2, by2 in edge_px(x1, y1, y2, layers):
+            lines.append(("B", ((bx1 + bx2) / 2 / W, (by1 + by2) / 2 / H, (bx2 - bx1) / W, (by2 - by1) / H)))
     return lines
 
 
@@ -36,7 +53,7 @@ def _export(root: Path, names=("block", "stack"), photos=None, counts=None) -> P
     (root / "data.yaml").write_text(json.dumps({"nc": len(names), "names": list(names)}))
     ids = {"S": list(names).index(next(n for n in names if "st" in n.lower() or "ст" in n.lower() or "шт" in n.lower())),
            "B": list(names).index(next(n for n in names if n.lower() in ("block", "blocks", "кубик", "кубики")))}
-    photos = photos or {f"stack{s:02d}_{p}": [(20, 40, 180, 280, 20), (220, 140, 300, 260, 0)]
+    photos = photos or {f"stack{s:02d}_{p}": [(20, 40, 180, 280, L20), (220, 140, 300, 260, [])]
                         for s in range(6) for p in (1, 2)}
     (root / "train" / "images").mkdir(parents=True)
     (root / "train" / "labels").mkdir(parents=True)
@@ -84,20 +101,21 @@ def test_auto_picks_stack_block_and_remaps_by_name(tmp_path):
     allb = summary["stack_block"]["all"]
     assert allb["photos"] == 12 and allb["stacks_per_photo"]["median"] == 2
     assert allb["blocks_per_stack"]["max"] == 20 and allb["stacks_without_blocks"] == 12
-    assert allb["stacks_without_blocks_share"] == 0.5 and allb["block_size_px"]["median"] == 11
+    assert allb["stacks_without_blocks_share"] == 0.5 and allb["block_size_px"]["median"] == pytest.approx(9.8, abs=0.1)
     assert "blocks per stack (min/med/max)" in text and "stacks without blocks" in text
     assert "have no blocks (far/small stacks)" in text
 
 
 def test_unassigned_blocks_and_trader_counts(tmp_path):
     photos = {
-        "a_1": [(20, 40, 180, 280, 20)],                         # countable: 20
-        "b_1": [(20, 40, 180, 280, 18)],                         # countable: 18 vs trader 20 -> mismatch
-        "c_1": [(20, 40, 180, 280, 20), (220, 140, 300, 260, 0)],  # not verifiable
-        "d_1": [(20, 40, 180, 280, 10)],
+        "a_1": [(20, 40, 180, 280, L20)],                         # countable: 20 (20 blocks)
+        "b_1": [(20, 40, 180, 280, L18)],                         # countable: 18 vs trader 20 -> mismatch
+        "c_1": [(20, 40, 180, 280, L20), (220, 140, 300, 260, [])],  # not verifiable
+        "d_1": [(20, 40, 180, 280, L10)],
+        "e_1": [(20, 40, 180, 280, LONG25)],                      # long face: 13 blocks = 25, matches
     }
     src = _export(tmp_path / "rf", names=("stack", "block"), photos=photos,
-                  counts={"a_1.jpg": 20, "b_1.jpg": 20, "c_1.jpg": 30})
+                  counts={"a_1.jpg": 20, "b_1.jpg": 20, "c_1.jpg": 30, "e_1.jpg": 25})
     # a block outside every stack in d_1
     lab = src / "train" / "labels" / "d_1.txt"
     lab.write_text(lab.read_text() + "1 0.9 0.1 0.02 0.02\n")
@@ -105,8 +123,10 @@ def test_unassigned_blocks_and_trader_counts(tmp_path):
     summary = pdset.prepare(src, tmp_path / "out", val=0, test=0, log=logs.append)
     text = "\n".join(logs)
     tc = summary["trader_counts"]
-    assert tc["label_mismatches"] == ["b_1.jpg: blocks per stack [18] = 18, trader count 20"]
-    assert len(tc["not_verifiable"]) == 1 and tc["not_verifiable"][0].startswith("c_1.jpg: 1 of 2 stack(s) without blocks")
+    assert tc["label_mismatches"] == ["b_1.jpg: labelled edges read [18] = 18, trader count 20"]
+    assert len(tc["not_verifiable"]) == 1 and tc["not_verifiable"][0] == (
+        "c_1.jpg: 1 of 2 stack(s) without blocks (labelled edges read 20, trader count 30)")
+    assert "the count read from the labelled edges" in text
     assert "d_1.jpg: 1 block(s) whose centre is in no stack box" in text
     assert "cannot be checked against the labels" in text
 
@@ -159,16 +179,17 @@ def _box(x1, y1, x2, y2):
     return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
 
 
-def _blocks(x1, y2, n, ph, w=12):
-    return [{"id": k, "box": _box(x1, y2 - (k + 1) * ph, x1 + w, y2 - k * ph - 1), "type": "unknown",
-             "grade": "unknown", "confidence": 0.9} for k in range(n)]
+def _blocks(x1, y1, y2, layers):
+    """Predicted block detections of one edge (same geometry as the labels, edge_px)."""
+    return [{"id": k, "box": _box(*b), "type": "unknown", "grade": "unknown", "confidence": 0.9}
+            for k, b in enumerate(edge_px(x1, y1, y2, layers))]
 
 
 def _test_split(tmp_path):
     src = _export(tmp_path / "rf", photos={
-        "p1_1": [(20, 40, 180, 280, 20)],                          # 20, countable
-        "p2_1": [(20, 40, 180, 280, 20), (220, 140, 300, 260, 0)],  # not countable from labels
-        "p3_1": [(20, 160, 180, 280, 10)],                          # 10
+        "p1_1": [(20, 40, 180, 280, L20)],                           # 20, countable
+        "p2_1": [(20, 40, 180, 280, L20), (220, 140, 300, 260, [])],  # not countable from labels
+        "p3_1": [(20, 160, 180, 280, L10)],                           # 10
     })
     pdset.prepare(src, tmp_path / "ds", val=0, test=0, log=lambda *_: None)
     test = tmp_path / "ds" / "test"
@@ -183,11 +204,11 @@ def test_eval_detection_stack_block_predictions_file(tmp_path):
     test = _test_split(tmp_path)
     preds = {"images": {
         "p1_1.jpg": {"stacks": [{"box": _box(20, 40, 180, 280), "confidence": 0.9}],
-                     "detections": _blocks(20, 280, 19, 12)},                       # 19 vs 20
+                     "detections": _blocks(20, 40, 280, L20)[:-1]},                 # top single missed: 19
         "p2_1.jpg": {"stacks": [{"box": _box(20, 40, 180, 280), "confidence": 0.9},
                                 {"box": _box(220, 140, 300, 260), "confidence": 0.8},
                                 {"id": 9, "box": None, "count": 3, "method": "blocks", "unassigned": True}],
-                     "detections": _blocks(20, 280, 20, 12)},                       # 20 + height estimate
+                     "detections": _blocks(20, 40, 280, L20)},                      # 20 + height estimate
         "p3_1.jpg": {"stacks": [{"box": _box(20, 160, 180, 280), "confidence": 0.9}], "detections": []},  # default
     }}
     pf = tmp_path / "preds.json"
@@ -239,7 +260,7 @@ def test_eval_pricing_stack_block(tmp_path):
         n = sum(items.values())
         return {"suggested_price": 2000 * n, "verdict": "unknown"}
 
-    raw = {"stacks": [{"box": _box(20, 40, 180, 280), "confidence": 0.9}], "detections": _blocks(20, 280, 20, 12)}
+    raw = {"stacks": [{"box": _box(20, 40, 180, 280), "confidence": 0.9}], "detections": _blocks(20, 40, 280, L20)}
     m = eval_pricing.run(rows, tmp_path, detect=lambda im: raw, extract_listing=lambda t: None, price_lot=price_lot,
                          stack_block=True, count_settings=sb.stacks_module().CountSettings())
     lot = m["per_lot"][0]
@@ -258,5 +279,29 @@ def test_pricing_label_count_falls_back_for_other_label_formats(tmp_path):
     assert eval_pricing.stack_block_label_count(lab, None, settings) == 2
     lab.write_text("0 0.5 0.1 0.8 0.1\n1 0.5 0.3 0.8 0.1\n1 0.5 0.5 0.8 0.1\n")  # 6-class: classes 0 and 1 only
     assert eval_pricing.stack_block_label_count(lab, None, settings) == 3
-    lab.write_text("0 0.5 0.5 0.4 0.8\n1 0.32 0.85 0.02 0.05\n1 0.33 0.15 0.02 0.05\n")  # a stack, 2 blocks
-    assert eval_pricing.stack_block_label_count(lab, None, settings) == 2
+    # a stack (y 0.1-0.9) with its edge labelled from a corner: single, pair side by side, single -> 4
+    lab.write_text("0 0.5 0.5 0.4 0.8\n1 0.33 0.77 0.02 0.1\n1 0.33 0.5 0.02 0.1\n1 0.355 0.5 0.02 0.1\n"
+                   "1 0.33 0.23 0.02 0.1\n")
+    assert eval_pricing.stack_block_label_count(lab, None, settings) == 4
+    # the same stack from the long face: one block per layer, 3 layers -> 2 x 3 - 1
+    lab.write_text("0 0.5 0.5 0.4 0.8\n1 0.33 0.77 0.02 0.1\n1 0.33 0.5 0.02 0.1\n1 0.33 0.23 0.02 0.1\n")
+    assert eval_pricing.stack_block_label_count(lab, None, settings) == 5
+
+
+def test_label_counts_read_the_labelled_edge_not_the_number_of_blocks():
+    def items(stacks):
+        out = []
+        for x1, y1, x2, y2, layers in stacks:
+            out.append({"cls": 0, "box": (x1, y1, x2, y2)})
+            out += [{"cls": 1, "box": b} for b in edge_px(x1, y1, y2, layers)]
+        return out
+
+    lab = sb.label_counts(items([(20, 40, 180, 280, L20), (200, 40, 360, 280, LONG25)]), (W, H))
+    assert lab["blocks_per_stack"] == [20, 13] and lab["counts_per_stack"] == [20, 25]
+    assert lab["methods_per_stack"] == ["blocks", "pairs"] and lab["count"] == lab["label_count"] == 45
+    far = sb.label_counts(items([(20, 40, 180, 280, L20), (220, 160, 300, 280, [])]), (W, H))
+    assert far["count"] is None and far["counts_per_stack"] == [20, None] and far["label_count"] == 30
+    st = sb.stacks_module()
+    pred = sb.predicted_counts({"stacks": [((20, 40, 180, 280), 0.9)],
+                                "blocks": [(b, 0.9) for b in edge_px(20, 40, 280, LONG25)]}, (W, H), st.CountSettings())
+    assert pred["count"] == 25 and pred["photo_method"] == "some from the long side"

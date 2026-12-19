@@ -14,8 +14,9 @@ PalletType = Literal["euro", "standard", "unknown"]
 PalletGrade = Literal["grade_1", "grade_2", "needs_repair", "unknown"]
 Verdict = Literal["good_deal", "fair", "overpriced", "unknown"]
 ModelMode = Literal["count_only", "classified", "stack_block"]
-# How a stack's pallet count was obtained (stack_block model). height/default are estimates.
-StackMethod = Literal["blocks", "height", "default", "manual"]
+# How a stack's pallet count was obtained (stack_block model). blocks/pairs are counted from the
+# stack's own edge blocks (pairs: from the long side, can be off by one); height/default are estimates.
+StackMethod = Literal["blocks", "pairs", "height", "default", "manual"]
 MAX_STACK_COUNT = 500
 MAX_STACKS_PER_PHOTO = 60
 
@@ -107,12 +108,16 @@ class StackResult(BaseModel):
     estimated: bool
     block_ids: list[int]
     unassigned: bool = False
+    # Layers of the counted edge (methods blocks / pairs); omitted otherwise.
+    layers: int | None = None
 
     @model_serializer(mode="wrap")
     def _drop_false_unassigned(self, handler):
         data = handler(self)
         if not data.get("unassigned"):
             data.pop("unassigned", None)
+        if data.get("layers") is None:
+            data.pop("layers", None)
         return data
 
 

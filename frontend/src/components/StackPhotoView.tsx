@@ -31,13 +31,15 @@ export function StackPhotoView({
 }: StackPhotoViewProps) {
   const [activeStackId, setActiveStackId] = useState<number | null>(null);
   const stacks = useMemo(() => orderStacks(photo.stacks), [photo.stacks]);
-  const unassignedBlocks = useMemo(() => {
-    const inStacks = new Set(
-      (photo.stacks ?? []).filter((s) => !s.unassigned).flatMap((s) => s.block_ids),
-    );
-    return photo.detections.filter((d) => !inStacks.has(d.id)).length;
+  // Blocks in no stack's list: the other edge / middle of a stack (only one edge is counted) and
+  // stray blocks outside every stack box. A column of blocks outside every stack is the
+  // unassigned group instead.
+  const uncountedBlocks = useMemo(() => {
+    const listed = new Set((photo.stacks ?? []).flatMap((s) => s.block_ids));
+    return photo.detections.filter((d) => !listed.has(d.id)).length;
   }, [photo.stacks, photo.detections]);
   const unassignedGroup = stacks.find((s) => s.stack.unassigned)?.stack;
+  const unassignedBlocks = unassignedGroup?.block_ids.length ?? 0;
 
   const focusStack = (id: number) => {
     const input = document.getElementById(stackInputId(id));
@@ -72,7 +74,7 @@ export function StackPhotoView({
       <StackList
         stacks={stacks}
         originalStacks={originalStacks}
-        unassignedBlocks={unassignedBlocks}
+        uncountedBlocks={uncountedBlocks}
         activeStackId={activeStackId}
         onActiveStackChange={setActiveStackId}
         onCountChange={(stackId, count) => onStackCountChange(photo.index, stackId, count)}

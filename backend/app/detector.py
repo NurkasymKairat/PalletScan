@@ -408,12 +408,26 @@ def _mock_detect(image: Image.Image) -> list[Detection]:
     return sort_and_number(out)
 
 
+def _mock_layers(n: int, flag: int) -> list[int]:
+    """Pallets per layer, bottom up, for a stack of n nested pairs (see app/stacks.py): an odd stack
+    has one single pallet (on top or at the bottom), an even one either none or one at each end."""
+    pairs, single = divmod(n, 2)
+    if single:
+        return [2] * pairs + [1] if flag % 2 else [1] + [2] * pairs
+    if flag % 3 == 0 and pairs >= 2:
+        return [1] + [2] * (pairs - 1) + [1]
+    return [2] * pairs
+
+
 def _mock_stack_block(image: Image.Image) -> RawDetections:
     """MOCK stack_block: a row of 2-4 stacks receding from the camera, deterministic per image.
 
-    The one or two nearest stacks get zigzag edge blocks (one per pallet, nested pairs); the far
-    ones get no blocks, so they are estimated by height; about one photo in five has no blocks at
-    all, so every stack falls back to the `default` method.
+    Stacks are nested pairs (20 = 1 + 9 pairs + 1, 25 = 12 pairs + 1, ...). The one or two nearest
+    stacks get the blocks of one vertical edge: seen from the short face/corner, the two blocks of a
+    pair stand side by side in each layer (method `blocks`; now and then the detector "misses" one
+    partner); about one in three is seen from the long side, one block per layer (method `pairs`).
+    The far ones get no blocks, so they are estimated by height; about one photo in five has no
+    blocks at all, so every stack falls back to the `default` method.
     """
     w, h = image.size
     thumb = image.convert("L").resize((32, 32))
@@ -423,10 +437,10 @@ def _mock_stack_block(image: Image.Image) -> RawDetections:
     k = 0.25 + (digest[2] % 30) / 100
     scales = [1 / (1 + k * i) for i in range(n_stacks)]
     near_left = digest[3] % 2 == 0
-    sizes = [20 if digest[4 + i] % 4 else 10 + digest[4 + i] % 10 for i in range(n_stacks)]
+    sizes = [(20, 25, 20, 10 + digest[4 + i] % 15)[digest[4 + i] % 4] for i in range(n_stacks)]
     gap = w * 0.02
     unit_w = (w * 0.9 - gap * (n_stacks - 1)) / sum(scales)
-    p0 = h * 0.8 / 20  # pixel height of one pallet in the nearest stack
+    p0 = h * 0.85 / 25  # pixel height of one pallet in the nearest stack
     x = w * 0.05
     placed = []
     order = range(n_stacks) if near_left else reversed(range(n_stacks))
@@ -445,17 +459,26 @@ def _mock_stack_block(image: Image.Image) -> RawDetections:
                            round(0.6 + digest[10 + i] % 35 / 100, 2)))
         if no_blocks or s < 0.75:
             continue
-        p = (y2 - y1) / sizes[i]
+        flag = digest[14 + i]
+        layers = _mock_layers(sizes[i], flag >> 2)
+        long_side = flag % 3 == 0  # one block per layer: the partner is hidden behind it
+        missed = (flag >> 4) % 4 == 0 and len(layers) > 4  # one partner block missed in a middle layer
+        step = (y2 - y1) / len(layers)
         bw = (x2 - x1) * 0.07
-        left = digest[14 + i] % 2 == 0  # which vertical edge was labelled
-        for n in range(sizes[i]):
-            inset = (x2 - x1) * (0.03 if n % 2 else 0.0)  # zigzag of a nested pair
-            bx1 = x1 + inset if left else x2 - inset - bw
-            by2 = y2 - n * p
-            blocks.append(Detection(
-                id=0, box=Box(x1=round(bx1, 1), y1=round(by2 - p * 0.9, 1), x2=round(bx1 + bw, 1), y2=round(by2, 1)),
-                type=config.UNKNOWN, grade=config.UNKNOWN,
-                confidence=round(0.5 + digest[(n + i) % len(digest)] % 45 / 100, 2)))
+        bh = step * 0.45
+        left = flag & 2 == 0  # which vertical edge was labelled
+        for n, seen in enumerate(layers):
+            if long_side or (missed and n == len(layers) // 2):
+                seen = 1
+            cy = y2 - (n + 0.5) * step
+            for m in range(seen):
+                off = (x2 - x1) * 0.01 + m * bw * 1.2  # the two blocks of a pair stand side by side
+                bx1 = x1 + off if left else x2 - off - bw
+                blocks.append(Detection(
+                    id=0, box=Box(x1=round(bx1, 1), y1=round(cy - bh / 2, 1), x2=round(bx1 + bw, 1),
+                                  y2=round(cy + bh / 2, 1)),
+                    type=config.UNKNOWN, grade=config.UNKNOWN,
+                    confidence=round(0.5 + digest[(2 * n + m + i) % len(digest)] % 45 / 100, 2)))
     blocks, stack_list = order_stack_block(blocks, stack_list)
     return RawDetections(detections=blocks, stacks=stack_list)
 

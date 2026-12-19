@@ -16,7 +16,8 @@ Class modes:
 
 An optional `counts.csv` (columns photo,count) in the export holds the trader's true
 pallet count per photo; it is carried through to <out>/counts.csv and compared with the
-labels (number of boxes; in stack_block mode the sum of the blocks of the photo's stacks).
+labels (number of boxes; in stack_block mode the count the server's stack counting reads from
+the labelled edges - not the number of block boxes, see ml/README.md).
 
 Examples
 --------
@@ -473,32 +474,26 @@ def choose_class_mode(requested: str, export_names: list[str] | None) -> tuple[s
     return "single", f"auto: export classes {shown} are not stack + block; every box becomes 'pallet'"
 
 
-def _backend_stacks():
-    backend = ML_DIR.parent / "backend"
-    if str(backend) not in sys.path:
-        sys.path.insert(0, str(backend))
-    from app import stacks  # pure Python: the same counting code as the server
-
-    return stacks
-
-
 def stack_block_photo(boxes: list[tuple[int, float, float, float, float]], width: int, height: int) -> dict:
     """Label statistics of one stack_block photo: stacks, blocks per stack (assigned like the
     server does), blocks in no stack, block sizes in pixels (shorter side), label pallet count.
 
-    `label_count` = blocks of stacks that have blocks + unassigned blocks; `countable` is False when
-    a stack has no blocks (its pallets cannot be read from the labels)."""
-    st = _backend_stacks()
+    `label_count` is the server's count_photo on the labels (each labelled edge read as layers:
+    pairs side by side, or one block per layer from the long side; eval/stack_block.py); the
+    number of block boxes is not the pallet count. `countable` is False when a stack has no blocks
+    (its pallets cannot be read from the labels; label_count then holds the server's estimate)."""
+    from eval import stack_block as sb
+
     to_px = lambda b: ((b[1] - b[3] / 2) * width, (b[2] - b[4] / 2) * height,  # noqa: E731
                        (b[1] + b[3] / 2) * width, (b[2] + b[4] / 2) * height)
-    stacks_px = [to_px(b) for b in boxes if b[0] == STACK_ID]
-    blocks_px = [to_px(b) for b in boxes if b[0] == BLOCK_ID]
-    per, loose = st.assign_blocks(stacks_px, blocks_px)
-    per_stack = [len(p) for p in per]
-    return {"stacks": len(stacks_px), "blocks_per_stack": per_stack, "unassigned": len(loose),
+    items = [{"cls": b[0], "box": to_px(b)} for b in boxes if b[0] in (STACK_ID, BLOCK_ID)]
+    lab = sb.label_counts(items, (width, height))
+    per_stack = lab["blocks_per_stack"]
+    return {"stacks": len(lab["stacks"]), "blocks_per_stack": per_stack, "unassigned": lab["unassigned"],
             "stacks_without_blocks": sum(n == 0 for n in per_stack),
-            "block_sizes": [round(min(b[2] - b[0], b[3] - b[1]), 1) for b in blocks_px],
-            "label_count": sum(per_stack) + len(loose), "countable": all(n > 0 for n in per_stack)}
+            "block_sizes": [round(min(b[2] - b[0], b[3] - b[1]), 1) for b in lab["blocks"]],
+            "counts_per_stack": lab["counts_per_stack"], "label_count": lab["label_count"],
+            "countable": lab["count"] is not None}
 
 
 def _dist(values: list[float]) -> dict:
@@ -728,7 +723,8 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
 
             sb = stack_block_photo(boxes, *image_size(s.image))
             sb_photos[split].append(sb)
-            entry.update(stacks=sb["stacks"], blocks_per_stack=sb["blocks_per_stack"])
+            entry.update(stacks=sb["stacks"], blocks_per_stack=sb["blocks_per_stack"],
+                         label_count=sb["label_count"])
             if sb["unassigned"]:
                 sb_warnings.append(f"{s.image.name}: {sb['unassigned']} block(s) whose centre is in no stack box "
                                    "(missing stack box, or a block of a back-row stack)")
@@ -738,15 +734,17 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             counts_rows.append((s.image.name, n_trader, split))
             used_count_keys.add(clean_stem(s.image.stem))
             if sb is not None:
+                read = [n for n in sb["counts_per_stack"] if n is not None]
                 if not sb["countable"]:
                     unverifiable.append(f"{s.image.name}: {sb['stacks_without_blocks']} of {sb['stacks']} stack(s) "
-                                        f"without blocks (labels show {sb['label_count']}, trader count {n_trader})")
-                    if sb["label_count"] > n_trader:
-                        mismatches.append(f"{s.image.name}: {sb['label_count']} blocks already exceed the trader "
-                                          f"count {n_trader}")
+                                        f"without blocks (labelled edges read {sum(read)}, trader count {n_trader})")
+                    if sum(read) > n_trader:
+                        mismatches.append(f"{s.image.name}: the labelled edges already read {sum(read)}, more than "
+                                          f"the trader count {n_trader}")
                 elif n_trader != sb["label_count"]:
-                    mismatches.append(f"{s.image.name}: blocks per stack {sb['blocks_per_stack']}"
-                                      + (f" + {sb['unassigned']} outside stacks" if sb["unassigned"] else "")
+                    extra = sb["label_count"] - sum(read)
+                    mismatches.append(f"{s.image.name}: labelled edges read {read}"
+                                      + (f" + {extra} in a column outside stacks" if extra else "")
                                       + f" = {sb['label_count']}, trader count {n_trader}")
             elif s.label is not None and n_trader != len(boxes):
                 mismatches.append(f"{s.image.name}: {len(boxes)} labelled boxes, trader count {n_trader}")
@@ -824,9 +822,12 @@ def prepare(src: Path, out: Path, *, val: float = 0.15, test: float = 0.15, seed
             log(f"  {m}")
     if mismatches:
         log("")
-        what = ("the blocks of the stacks" if classes == "stack_block" else "the number of labelled boxes")
+        what = ("the count read from the labelled edges (layers of pairs, as the server counts)"
+                if classes == "stack_block" else "the number of labelled boxes")
         log(f"WARNING: {len(mismatches)} photo(s) where {what} differs from the trader "
-            "count (check for missed or extra boxes):")
+            "count (check for missed or extra boxes" + (", an edge not labelled top to bottom, or a "
+            "long-side stack - read as 2 x layers - 1, it can be one off" if classes == "stack_block" else "")
+            + "):")
         for m in mismatches[:20]:
             log(f"  {m}")
         if len(mismatches) > 20:

@@ -31,8 +31,9 @@ app prices a count-only model's detections.
 
 Stack + block mode (--stack-block, or automatically when the backend model is stack_block):
 the detector's stacks and blocks are counted with the server's function (backend/app/stacks.py),
-and the label row counts the labelled stacks with the same function (blocks per stack; a
-labelled stack without blocks is estimated exactly as the server would); the lot is priced at
+and the label row counts the labelled stacks with the same function (each labelled edge read as
+layers of pairs, as the server reads detected blocks; a labelled stack without blocks is
+estimated exactly as the server would); the lot is priced at
 the flat unsorted price per pallet. A label file that is not stack + block (a class id above 1,
 no block line, or most blocks outside every stack box) is counted as one box per pallet.
 
@@ -67,7 +68,8 @@ def stack_block_vision_count(raw: Any, size: tuple[int, int], settings) -> int:
 
 
 def stack_block_label_count(label_path: Path, photo: Path | None, settings) -> int:
-    """Labelled stacks + blocks counted with the server's function.
+    """Labelled stacks + blocks counted with the server's function (the labelled edge of each
+    stack read as layers; labelled blocks are taken as exact, see eval/stack_block.py).
 
     A label file that is not in the stack + block format (a class id above 1, no block line at
     all, or most "blocks" outside every "stack" box - e.g. one box per pallet or the 6 classes) is
@@ -80,13 +82,10 @@ def stack_block_label_count(label_path: Path, photo: Path | None, settings) -> i
     classes = {it["cls"] for it in items}
     if items and (not classes <= {STACK_ID, BLOCK_ID} or BLOCK_ID not in classes):
         return len(items)
-    if items:
-        lab = sb.label_counts(items)
-        if lab["unassigned"] > len(lab["blocks"]) / 2:
-            return len(items)
-    pred = {"stacks": [(it["box"], 1.0) for it in items if it["cls"] == STACK_ID],
-            "blocks": [(it["box"], 1.0) for it in items if it["cls"] == BLOCK_ID]}
-    return sb.predicted_counts(pred, (w, h), settings)["count"]
+    lab = sb.label_counts(items, (w, h), settings)
+    if items and lab["unassigned"] > len(lab["blocks"]) / 2:
+        return len(items)
+    return lab["label_count"]
 
 
 def gt_detections(label_path: Path, photo: Path | None, factory: Callable[[dict], Any],
@@ -219,7 +218,7 @@ def to_markdown(m: dict, title: str = "Pricing") -> str:
     if m.get("mode") == "count_only":
         out += ["Mode: **count-only** - every pallet (detected or labelled) is priced at the flat unsorted price.", ""]
     elif m.get("mode") == "stack_block":
-        out += ["Mode: **stack_block** - pallets = edge blocks per stack (server counting, estimates for stacks "
+        out += ["Mode: **stack_block** - pallets from the edge blocks of each stack (server counting, estimates for stacks "
                 "without blocks), priced at the flat unsorted price.", ""]
     rows = []
     for label, k in (("Photo -> detector -> price", "vision"), ("Ground-truth labels -> price", "ground_truth_labels")):
