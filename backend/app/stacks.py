@@ -409,7 +409,9 @@ def count_photo(stacks: Sequence[BoxT], blocks: Sequence[BoxT], image_size: tupl
             count, method = int(settings.full_stack_size), "default"
         if edge is None and count:
             count = max(count, len(idx))  # an estimate is never below the blocks actually seen
-        out.append(StackCount(stack_index=i, box=tuple(box), confidence=confs[i], count=count,
+        # The box is returned grown over the blocks adopted above and below it, so the frame
+        # drawn for the user covers every pallet that was counted (the base pallet included).
+        out.append(StackCount(stack_index=i, box=tuple(grown[i]), confidence=confs[i], count=count,
                               method=method, block_indices=list(idx), layers=layers))
     loose: list[int] = []
     for group in _x_groups(blocks, unassigned):

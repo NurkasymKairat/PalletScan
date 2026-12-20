@@ -228,7 +228,10 @@ def test_blocks_just_outside_the_box_are_adopted():
     short_bottom = (100, 100, 400, 1100 - S20)  # box drawn one layer too short at the bottom
     out = count_photo([short_bottom], blocks, IMG)
     assert [(s.count, s.method, s.unassigned) for s in out] == [(20, "blocks", False)]
-    assert out[0].block_indices == list(range(20)) and out[0].box == short_bottom
+    assert out[0].block_indices == list(range(20))
+    # the returned frame is grown over the adopted bottom layer, so it covers the base pallet
+    assert out[0].box[:3] == short_bottom[:3] and out[0].box[3] > short_bottom[3]
+    assert out[0].box[3] == max(b[3] for b in blocks)
     short_top = (100, 100 + S20, 400, 1100)     # ... or at the top
     assert [(s.count, s.method) for s in count_photo([short_top], blocks, IMG)] == [(20, "blocks")]
     two_short = (100, 100, 400, 1100 - 2 * S20)  # two layers short: the nearer layer is adopted,

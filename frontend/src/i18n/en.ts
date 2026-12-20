@@ -185,6 +185,7 @@ export const en = {
   vehicleVisible: (n: number) => `in the photo: ${n}`,
   vehicleWhole: "pallets in the whole body",
   vehicleHint: "Estimate: the visible row multiplied by the rows in depth. Rows behind it are not visible. The number of rows comes from the body length (van 3 m, 5-tonne truck 6.2 m, 7-tonne truck 7.5 m, trailer 13.6 m) - correct it if the body is not full. Stacks added by hand or hidden behind others are not multiplied.",
+  smallPhoto: "The photo is small (it looks like a screenshot or a compressed copy): the count can be off by 1-2 pallets. Upload the original from the phone for an exact count.",
   cutBottom: "The stack is cut off by the bottom of the photo: the lowest pallets may be out of frame. Check the number and correct it with \"+\".",
   vehicleUsual: {
     van: "Usual load of a van: 100-150 pallets, a long one (5-6 m) up to 200.",

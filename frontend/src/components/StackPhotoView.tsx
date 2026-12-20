@@ -5,6 +5,10 @@ import { orderStacks } from '../utils/stacks';
 import { StackList, stackInputId } from './StackList';
 import { StackOverlay } from './StackOverlay';
 
+/** Below this long side (px) counts were off by 1-2 pallets on 3 of 7 test photos; at 1600 and
+ * above they matched the full-size result (DECISIONS.md, entry 36). */
+export const SMALL_PHOTO_SIDE = 1500;
+
 export interface StackEditProps {
   /** The server's original stacks, by stack id (for "reset"). */
   originalStacks: ReadonlyMap<number, Stack>;
@@ -66,6 +70,14 @@ export function StackPhotoView({
         onActiveStackChange={setActiveStackId}
         onStackSelect={focusStack}
       />
+      {Math.max(photo.image.width, photo.image.height) < SMALL_PHOTO_SIDE && (
+        <p
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+          data-testid="small-photo-note"
+        >
+          {t.smallPhoto}
+        </p>
+      )}
       {unassignedGroup && unassignedBlocks > 0 && (
         <p
           className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"

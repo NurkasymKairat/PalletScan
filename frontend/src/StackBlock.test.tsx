@@ -209,6 +209,8 @@ describe('stack_block mode', () => {
       /2 stacks were too small in the photo to count block by block.*estimated.*correct them/,
     );
     expect(screen.getByTestId('count-only-note')).toHaveTextContent(/corner blocks on its edge/);
+    // 1280 px on the long side: below 1500, so the small-photo warning is shown
+    expect(screen.getByTestId('small-photo-note')).toHaveTextContent(/original/);
     expect(screen.getByTestId('total-count')).toHaveTextContent('45');
     expect(within(screen.getByTestId('class-breakdown')).getByTestId('breakdown-row')).toHaveTextContent(
       /Unsorted pallets\s*45/,
