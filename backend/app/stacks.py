@@ -70,6 +70,8 @@ DEFAULT_PAIR_SHARE = 0.3
 ADOPT_HEIGHTS = 1.2
 # A block up to this many layer steps beyond the end block of a stack still belongs to it.
 NEXT_LAYER_STEPS = 1.5
+# A stack that cannot be counted or compared is assumed full only with at least this many blocks.
+MIN_DEFAULT_BLOCKS = 3
 # Blocks outside every stack are counted only as a column of at least this many.
 MIN_LOOSE_COLUMN = 4
 # Bottom edges within this share of the reference stack's height = same distance from the camera.
@@ -398,9 +400,14 @@ def count_photo(stacks: Sequence[BoxT], blocks: Sequence[BoxT], image_size: tupl
             estimates = [edges[r].count * min(height_ratio(box, stacks[r]), MAX_HEIGHT_RATIO)
                          for r in refs]
             count, method = max(1, int(round(statistics.median(estimates)))), "height"
+        elif len(idx) < MIN_DEFAULT_BLOCKS:
+            # A stack box with next to no blocks in it and no counted stack to compare with:
+            # too little shows that pallets are there (false boxes on unrelated photos look
+            # like this), so it is not counted.
+            count, method = 0, "default"
         else:
             count, method = int(settings.full_stack_size), "default"
-        if edge is None:
+        if edge is None and count:
             count = max(count, len(idx))  # an estimate is never below the blocks actually seen
         out.append(StackCount(stack_index=i, box=tuple(box), confidence=confs[i], count=count,
                               method=method, block_indices=list(idx), layers=layers))
@@ -457,7 +464,8 @@ def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool, lang: str = "
     notes: list[str] = []
     height = [i for i in items if not i.unassigned and i.method == "height"]
     hidden = [i for i in items if i.unassigned and i.method == "height"]
-    default = [i for i in items if not i.unassigned and i.method == "default"]
+    default = [i for i in items if not i.unassigned and i.method == "default" and i.count > 0]
+    empty = [i for i in items if not i.unassigned and i.method == "default" and i.count == 0]
     pairs = [i for i in items if not i.unassigned and i.method == "pairs"]
     manual = [i for i in items if i.method == "manual"]
     loose = [i for i in items if i.unassigned and i.method == "blocks"]
@@ -505,6 +513,14 @@ def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool, lang: str = "
             ("ASSUMPTION, check it: no stack in the same photo could be counted by its blocks, so these stacks "
              "are assumed to be full stacks (full_stack_size in prices.yaml; yard stacks are usually 20 high, "
              "truck stacks 25): " + listed(default) + ". Correct the number if you know it.")
+        )
+    if empty:
+        where = ", ".join(_where(i, multi_photo, lang) for i in empty)
+        notes.append(
+            (f"Не посчитано, проверьте: модель отметила стопку, но нашла в ней меньше трёх блоков ({where}). "
+             "Если паллеты там есть, введите число вручную.") if ru else
+            (f"Not counted, check it: the model marked a stack but found fewer than three blocks in it ({where}). "
+             "If pallets are there, enter the number by hand.")
         )
     if manual:
         notes.append(("Задано вручную: " if ru else "Set by the user: ") + listed(manual) + ".")

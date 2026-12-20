@@ -225,7 +225,8 @@ def test_eval_detection_stack_block_predictions_file(tmp_path):
     assert per["p1_1.jpg"]["pred"] == 20 and per["p1_1.jpg"]["label"] == 20  # box continues above the blocks
     assert per["p2_1.jpg"]["label"] is None and per["p2_1.jpg"]["method"] == "some by height"
     assert per["p2_1.jpg"]["pred"] == 20 + 10  # 20 blocks + estimated half-height stack
-    assert per["p3_1.jpg"]["pred"] == 20 and per["p3_1.jpg"]["method"] == "some assumed full"
+    # a stack box without any block is not counted (it used to be assumed full)
+    assert per["p3_1.jpg"]["pred"] == 0 and per["p3_1.jpg"]["method"] == "some assumed full"
     assert m["not_countable_from_labels"] == ["p2_1.jpg"]
     c = m["counting"]
     assert c["n_images"] == 2 and c["mae"] == pytest.approx((0 + 10) / 2) and c["within_1_rate"] == 0.5

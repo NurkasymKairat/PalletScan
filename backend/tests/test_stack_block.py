@@ -162,14 +162,18 @@ def test_height_from_a_long_side_reference():
 
 def test_default_when_no_stack_has_reliable_blocks():
     st = [(100, 100, 400, 1100), (500, 100, 800, 1100)]
+    # no block at all: nothing shows pallets are there, so the boxes are not counted
     out = count_photo(st, [], IMG, CountSettings(full_stack_size=25))
-    assert [(s.count, s.method, s.estimated) for s in out] == [(25, "default", True)] * 2
+    assert [(s.count, s.method, s.estimated) for s in out] == [(0, "default", True)] * 2
+    # a block or two, too few to count by: assumed to be full stacks
+    out = count_photo(st, face20()[:1] + [(510, 1000, 570, 1060)], IMG, CountSettings(full_stack_size=25))
+    assert [(s.count, s.method, s.estimated) for s in out] == [(0, "default", True)] * 2   # one block each
 
 
 def test_too_few_or_too_small_blocks_are_not_reliable_but_are_a_lower_bound():
     st = [STACK]
     one = count_photo(st, face20()[:1], IMG)
-    assert one[0].method == "default" and one[0].count == 20
+    assert one[0].method == "default" and one[0].count == 0      # one block is no evidence of a stack
     # 3 px wide blocks on a 1600 px photo (< 0.006 * 1600): a 25 stack seen face on, 25 blocks
     tiny = face_edge(100, 1100, layout(0, 12, 1), S25, block_w=3)
     out = count_photo(st, tiny, IMG)
@@ -552,8 +556,10 @@ def test_full_stack_size_setting(tmp_path, monkeypatch, client):
             body = r.json()
             break
     assert body is not None
-    assert {s["count"] for s in body["photos"][0]["stacks"]} == {25}
-    assert any("ASSUMPTION, check it" in n for n in body["pricing"]["notes"])
+    assert main.count_settings(pricing.load_price_table()).full_stack_size == 25
+    assert {s["count"] for s in body["photos"][0]["stacks"]} == {0}      # boxes without blocks
+    assert body["summary"]["total"] == 0
+    assert any("Not counted, check it" in n for n in body["pricing"]["notes"])
     bad = tmp_path / "bad.yaml"
     bad.write_text(raw.replace("full_stack_size: 25", "full_stack_size: 0"))
     with pytest.raises(pricing.PriceTableError, match="full_stack_size"):
@@ -755,3 +761,30 @@ def test_next_layer_rule_takes_one_layer_and_leaves_hidden_stacks_alone():
     shifted = [(b[0], b[1] + 400, b[2], b[3] + 400) for b in blocks + column]
     counted = stacks.count_photo([(90.0, 590.0, 900.0, 1570.0)], shifted, (1000, 1700))
     assert counted[0].count == 19 and len(counted[0].block_indices) == 19
+
+
+def test_stack_box_without_blocks_is_not_a_full_stack():
+    """A lone stack box with no block inside (a false box on an unrelated photo) counts 0 and
+    gets a note; with a few unreliable blocks it is still assumed full; next to a counted stack
+    it is still estimated by height."""
+    from app import stacks
+
+    lone = stacks.count_photo([(100.0, 100.0, 500.0, 900.0)], [], (1000, 1000))
+    assert [(c.count, c.method) for c in lone] == [(0, "default")]
+    notes = stacks.stack_notes([stacks.StackNoteItem(photo_index=0, stack_id=1, count=0, method="default")],
+                               multi_photo=False)
+    assert any("Not counted" in n for n in notes) and not any("ASSUMPTION" in n for n in notes)
+    ru = stacks.stack_notes([stacks.StackNoteItem(photo_index=0, stack_id=1, count=0, method="default")],
+                            multi_photo=False, lang="ru")
+    assert any("Не посчитано" in n for n in ru)
+
+    few = stacks.count_photo([(100.0, 100.0, 500.0, 900.0)], [(110.0, 800.0, 170.0, 860.0)], (1000, 1000))
+    assert (few[0].count, few[0].method) == (0, "default")
+    # many blocks too small to count by: still assumed to be a full stack
+    tiny = [(110.0, 150.0 + 30 * k, 113.0, 153.0 + 30 * k) for k in range(8)]
+    full = stacks.count_photo([(100.0, 100.0, 500.0, 900.0)], tiny, (1000, 1000))
+    assert (full[0].count, full[0].method) == (20, "default")
+
+    blocks = _pair_column(9) + [(110.0, 1100.0, 170.0, 1160.0)]
+    both = stacks.count_photo([(90.0, 190.0, 500.0, 1170.0), (600.0, 190.0, 950.0, 1170.0)], blocks, (1000, 1300))
+    assert both[0].count == 19 and both[1].method == "height" and both[1].count > 0
