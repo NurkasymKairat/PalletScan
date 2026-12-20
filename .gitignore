@@ -11,3 +11,6 @@ runs/
 *.egg-info/
 *.local
 coverage/
+
+frontend/test-results/
+frontend/playwright-report/

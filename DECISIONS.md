@@ -117,3 +117,4 @@ Log of technical and tooling decisions. Newest at the bottom.
 ## 18. Nursayat — bilingual interface and testing tools
 - I used OpenAI Codex to implement the Russian and English dictionaries, language switch, stack hints and Vitest coverage, and to run the project checks.
 - Russian is the default. The browser remembers the selection. The client preserves server notes and explanations as received.
+- I also used OpenAI Codex to add a Playwright scenario and a CI job that exercise FastAPI mock stacks and deterministic re-pricing with a generated PNG.

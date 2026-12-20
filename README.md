@@ -119,3 +119,10 @@ Not measured yet: the model has not been trained and the test set is not labelle
 ## Data
 
 Photos are taken by us at a pallet warehouse. The price table is written by a group member from real market prices; the values currently in `backend/data/prices.yaml` are placeholders. Nothing is scraped from OLX: listing texts are pasted by hand with names and phone numbers removed.
+
+### Browser smoke test
+
+With the backend Python environment activated and frontend dependencies installed, run
+`npx playwright install chromium --only-shell` and `npm run e2e -- --trace off` in
+`frontend/`. To use an installed Edge browser instead, set `$env:PW_CHANNEL="msedge"`
+in PowerShell. Playwright starts its own mock API and Vite on ports 18000 and 15173.
