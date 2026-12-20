@@ -1,3 +1,4 @@
+import { LanguageProvider } from './i18n';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -190,6 +191,7 @@ const sentBody = (fetchMock: { mock: { calls: unknown[][] } }, call: number) =>
 describe('stack_block mode', () => {
   let urlSeq = 0;
   beforeEach(() => {
+    localStorage.setItem('palletscan.language', 'en');
     vi.restoreAllMocks();
     urlSeq = 0;
     vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:photo-${++urlSeq}`);
@@ -451,6 +453,7 @@ describe('stack_block mode', () => {
         activeStackId={null}
         onActiveStackChange={() => {}}
       />,
+      { wrapper: LanguageProvider },
     );
     layoutImages();
     const shown = () => screen.queryAllByTestId(/^block-number-/).map((el) => el.textContent);

@@ -101,6 +101,7 @@ async function analyzeWith(files: File[], response: AnalyzeResponse) {
 describe('multi-photo lots', () => {
   let urlSeq = 0;
   beforeEach(() => {
+    localStorage.setItem('palletscan.language', 'en');
     vi.restoreAllMocks();
     urlSeq = 0;
     vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:photo-${++urlSeq}`);

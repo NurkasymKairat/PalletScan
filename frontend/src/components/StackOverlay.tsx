@@ -1,3 +1,4 @@
+import { useT } from '../i18n';
 import { useMemo, useState, type CSSProperties } from 'react';
 import { useImagePlacement, type RenderedPlacement } from '../hooks/useImagePlacement';
 import type { Box, Detection, ImageInfo } from '../types/api';
@@ -79,8 +80,8 @@ function place(box: Box, image: ImageInfo, rendered: RenderedPlacement): Placed 
 
 interface BlockInfo {
   stackId: number | null;
-  /** Number within the stack (bottom to top); null for blocks outside any stack. */
-  number: number | null;
+  /** Number within the stack (bottom to top). */
+  number: number;
   stackNumber: number;
   /** Every 5th block and the top one: numbered even when the blocks are tiny. */
   milestone: boolean;
@@ -102,6 +103,7 @@ export function StackOverlay({
   onActiveStackChange,
   onStackSelect,
 }: StackOverlayProps) {
+  const { t } = useT();
   const { imgRef, frameRef, placement, measure } = useImagePlacement([
     imageUrl,
     imageInfo.width,
@@ -140,7 +142,7 @@ export function StackOverlay({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-slate-800">
-          Stacks ({realStacks.length}) · edge blocks ({detections.length})
+          {t.stacks} ({realStacks.length}) · {t.edge} ({detections.length})
         </h3>
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
           {detections.length > 0 && (
@@ -151,7 +153,7 @@ export function StackOverlay({
                 onChange={(e) => setShowLabels(e.target.checked)}
                 className="h-3.5 w-3.5 rounded border-slate-400"
               />
-              Labels
+              {t.labels}
             </label>
           )}
           <span className="inline-flex items-center gap-1.5" data-testid="legend-counted">
@@ -160,7 +162,7 @@ export function StackOverlay({
               style={{ borderColor: STACK_COLORS.counted }}
               aria-hidden="true"
             />
-            Counted
+            {t.countedLegend}
           </span>
           {hasEstimated && (
             <span className="inline-flex items-center gap-1.5" data-testid="legend-estimated">
@@ -169,13 +171,13 @@ export function StackOverlay({
                 style={{ borderColor: '#d97706' }}
                 aria-hidden="true"
               />
-              Estimated
+              {t.estimatedLegend}
             </span>
           )}
           {unassignedCount > 0 && (
             <span className="inline-flex items-center gap-1.5" data-testid="legend-unassigned">
               <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true" />
-              Not on a counted edge
+              {t.offEdge}
             </span>
           )}
         </div>
@@ -192,7 +194,7 @@ export function StackOverlay({
         <img
           ref={imgRef}
           src={imageUrl}
-          alt={`${photoLabel ? `${photoLabel}: analyzed` : 'Analyzed'} pallet stacks: ${realStacks.length} stack${realStacks.length === 1 ? '' : 's'}, ${detections.length} edge block${detections.length === 1 ? '' : 's'}`}
+          alt={t.stackAlt(photoLabel, realStacks.length, detections.length)}
           onLoad={measure}
           className="block h-auto max-h-[70vh] w-auto max-w-full select-none"
         />
@@ -221,13 +223,13 @@ export function StackOverlay({
             const countText = stackCountText(stack);
             const longChip = p.width === null || p.width >= MIN_LONG_CHIP_WIDTH_PX;
             const chipAbove = p.top === null || p.top >= CHIP_HEIGHT_PX;
-            const fullLabel = `Stack ${number} · ${countText}${
+            const fullLabel = `${t.stack} ${number} · ${countText}${
               stack.method === 'manual'
-                ? ' (set by you)'
+                ? ` (${t.manual})`
                 : stack.method === 'pairs'
-                  ? ' (counted from the long side, ±1)'
+                  ? ` (${t.pairs})`
                   : estimated
-                    ? ' (estimated)'
+                    ? ` (${t.estimated})`
                     : ''
             }`;
             return (
@@ -266,9 +268,9 @@ export function StackOverlay({
                       : 'bg-slate-900/90 text-white ring-1 ring-cyan-300/80'
                   } ${isActive ? 'ring-2 ring-white' : ''}`}
                 >
-                  {longChip ? `Stack ${number} · ${countText}` : `#${number} · ${countText}`}
+                  {longChip ? `${t.stack} ${number} · ${countText}` : `#${number} · ${countText}`}
                   {stack.method === 'manual' && longChip && (
-                    <span aria-label="set by you" className="font-medium opacity-80">
+                    <span aria-label={t.manual} className="font-medium opacity-80">
                       ✎
                     </span>
                   )}
@@ -290,10 +292,10 @@ export function StackOverlay({
               inStack && (isActive || (showLabels && (fits || info.milestone)));
             const floating = isActive && !fits;
             const title = inStack
-              ? `Block ${info.number} of stack ${info.stackNumber}`
+            ? t.blockTitle(info.number, info.stackNumber)
               : unassignedIds.has(det.id)
-                ? 'Block outside any stack'
-                : 'Block not counted (another edge of a stack, or a stray block)';
+                ? t.outsideBlock
+                : t.ignoredBlock;
             return (
               <div
                 key={det.id}
@@ -347,14 +349,14 @@ export function StackOverlay({
       </div>
 
       <p className="text-xs text-slate-500">
-        {detections.length === 0 && 'No edge blocks were found in this photo. '}
-        Blocks are numbered from the bottom of each stack
+        {detections.length === 0 && t.noBlocks}
+        {t.numbering}
         {realStacks.some((s) => s.stack.method === 'pairs') &&
-          ' (on a stack counted from the long side, each number is a layer of two pallets)'}
-        . Original resolution: {imageInfo.width} ×{' '}
+          t.pairHint}
+        . {t.resolution}: {imageInfo.width} ×{' '}
         {imageInfo.height} px
         {measured &&
-          ` · Displayed at ${Math.round(placement.width)} × ${Math.round(placement.height)} px`}
+          ` · ${t.displayed} ${Math.round(placement.width)} × ${Math.round(placement.height)} px`}
       </p>
     </div>
   );

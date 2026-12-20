@@ -1,3 +1,4 @@
+import { useT, type Messages } from '../i18n';
 import { resolveModelMode } from '../api/client';
 import type { AnalyzeResponse, PhotoResult } from '../types/api';
 import {
@@ -34,13 +35,13 @@ const NO_STACK_EDIT: StackEditProps = {
 };
 
 /** "4 stacks · 2 counted, 1 estimated, 1 set by you". */
-function stackBreakdown(t: StackTally): string {
+function stackBreakdown(s: StackTally, t: Messages): string {
   const parts = [
-    t.counted > 0 ? `${t.counted} counted` : '',
-    t.estimated > 0 ? `${t.estimated} estimated` : '',
-    t.manual > 0 ? `${t.manual} set by you` : '',
+    s.counted > 0 ? `${s.counted} ${t.countedLabel}` : '',
+    s.estimated > 0 ? `${s.estimated} ${t.estimatedLabel}` : '',
+    s.manual > 0 ? `${s.manual} ${t.manualLabel}` : '',
   ].filter(Boolean);
-  return `${t.stacks} stack${t.stacks === 1 ? '' : 's'}${parts.length ? ` · ${parts.join(', ')}` : ''}`;
+  return `${s.stacks} ${t.stackWord(s.stacks)}${parts.length ? ` · ${parts.join(', ')}` : ''}`;
 }
 
 export function ResultsPanel({
@@ -51,6 +52,7 @@ export function ResultsPanel({
   onToggleInclude = () => {},
   stackEdit,
 }: ResultsPanelProps) {
+  const { t } = useT();
   const { photos, summary, listing, pricing, explanation, meta } = result;
   const verdictInfo = VERDICT_DISPLAY[pricing.verdict] ?? VERDICT_DISPLAY.unknown;
   const mode = resolveModelMode(meta, photos);
@@ -63,8 +65,8 @@ export function ResultsPanel({
   const isMulti = photos.length > 1;
   const includedCount = photos.filter((p) => p.included).length;
   const where = isMulti
-    ? `in the ${includedCount} included photo${includedCount === 1 ? '' : 's'}`
-    : 'in the photo';
+    ? t.where(includedCount)
+    : t.onPhoto;
   const isRepricing = repricePendingIndex !== null;
   // Valuation cards are dimmed while /api/reprice is running; values come only from the server.
   const valuationState = isRepricing ? 'opacity-60 transition-opacity' : 'transition-opacity';
@@ -78,11 +80,11 @@ export function ResultsPanel({
           className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950"
         >
           <p className="text-sm font-semibold">
-            Mock detector is active — model weights are not loaded
+            {t.mock}
           </p>
           <p className="mt-1 text-xs leading-relaxed text-amber-900">
-            The backend reported <code className="rounded bg-amber-100 px-1">meta.detector = &quot;mock&quot;</code>.
-            Detections and prices shown below are synthetic placeholders, not real predictions.
+            {t.reported} <code className="rounded bg-amber-100 px-1">meta.detector = &quot;mock&quot;</code>.
+            {t.synthetic}
           </p>
         </div>
       )}
@@ -93,11 +95,11 @@ export function ResultsPanel({
           data-testid="quantity-mismatch-banner"
           className="rounded-xl border border-orange-300 bg-orange-50 p-4 text-orange-950"
         >
-          <p className="text-sm font-semibold">Quantity mismatch detected</p>
+          <p className="text-sm font-semibold">{t.mismatch}</p>
           <p className="mt-1 text-xs leading-relaxed text-orange-900">
             {listing?.claimed_quantity !== null && listing?.claimed_quantity !== undefined
-              ? `Listing claims ${listing.claimed_quantity} pallets, while ${summary.total} ${summary.total === 1 ? 'was' : 'were'} detected ${where}.`
-              : `The claimed pallet quantity differs from the ${summary.total} pallet${summary.total === 1 ? '' : 's'} detected ${where}.`}
+                  ? t.claim(listing.claimed_quantity, summary.total, where)
+                  : t.different(summary.total, where)}
           </p>
         </div>
       )}
@@ -111,7 +113,7 @@ export function ResultsPanel({
           className={`rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${valuationState}`}
         >
           <h3 id="pallet-count-heading" className="text-sm font-semibold text-slate-800">
-            Pallets counted
+            {t.hero}
           </h3>
           <div className="mt-1 flex flex-wrap items-end gap-x-4 gap-y-2">
             <p className="tabular-nums leading-none text-slate-900">
@@ -119,23 +121,23 @@ export function ResultsPanel({
                 {summary.total}
               </span>{' '}
               <span className="text-base font-medium text-slate-600">
-                pallet{summary.total === 1 ? '' : 's'}
+                {t.palletWord(summary.total)}
               </span>
             </p>
             <p className="pb-1 text-xs text-slate-500">
               {isMulti
-                ? `${includedCount} of ${photos.length} photos included`
-                : 'in the photo'}
+                  ? t.included(includedCount, photos.length)
+                : t.onPhoto}
             </p>
           </div>
           {tally && (
             <p className="mt-2 text-sm font-medium text-slate-700" data-testid="stack-breakdown">
-              {stackBreakdown(tally)}
+              {stackBreakdown(tally, t)}
             </p>
           )}
           {isMulti && (
             <ul
-              aria-label="Pallets per photo"
+              aria-label={t.perPhoto}
               data-testid="per-photo-counts"
               className="mt-3 flex flex-wrap gap-2"
             >
@@ -148,13 +150,13 @@ export function ResultsPanel({
                       : 'border-dashed border-slate-300 bg-white text-slate-400'
                   }`}
                 >
-                  Photo {pos + 1}:{' '}
+                  {t.photo} {pos + 1}:{' '}
                   <span
                     className={`text-sm font-bold ${p.included ? 'text-slate-900' : 'text-slate-400 line-through'}`}
                   >
                     {p.count}
                   </span>
-                  {!p.included && <span> (excluded)</span>}
+                  {!p.included && <span> {t.excludedNote}</span>}
                 </li>
               ))}
             </ul>
@@ -165,11 +167,8 @@ export function ResultsPanel({
               data-testid="estimated-note"
               className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900"
             >
-              {tally.estimated === 1 ? 'One stack was' : `${tally.estimated} stacks were`} too
-              small in the photo to count block by block, so{' '}
-              {tally.estimated === 1 ? 'its number is' : 'their numbers are'} estimated (marked ≈).
-              Check {tally.estimated === 1 ? 'it' : 'them'} against the photo and correct{' '}
-              {tally.estimated === 1 ? 'it' : 'them'} below if needed.
+              {t.estimateHint(tally.estimated)}
+
             </p>
           )}
           <p
@@ -191,10 +190,10 @@ export function ResultsPanel({
             </svg>
             <span>
               {stackMode
-                ? 'Each stack is counted by the corner blocks on its edge, one block per pallet. '
+                ? t.corner
                 : ''}
-              This model counts pallets only; type and grade are not determined. The price uses a
-              flat per-pallet price for unsorted pallets.
+              {t.countOnly}
+
             </span>
           </p>
         </section>
@@ -221,7 +220,7 @@ export function ResultsPanel({
                   data-testid="reprice-error"
                   className="mb-3 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
                 >
-                  Could not update the valuation: {repriceError}
+                  {t.failed}: {repriceError}
                 </div>
               )}
               {isRepricing && (
@@ -234,7 +233,7 @@ export function ResultsPanel({
                     className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700"
                     aria-hidden="true"
                   />
-                  Updating valuation...
+                  {t.updating}
                 </p>
               )}
               <StackPhotoView
@@ -262,16 +261,16 @@ export function ResultsPanel({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-slate-800">Valuation Summary</h3>
+            <h3 className="text-sm font-semibold text-slate-800">{t.summary}</h3>
             <p className="text-xs text-slate-500">
-              {stackMode ? 'Total pallets' : 'Total detected pallets'}:{' '}
+              {stackMode ? t.total : t.detectedTotal}:{' '}
               <span className="font-semibold text-slate-900" data-testid="total-count">
                 {summary.total}
               </span>
               {isMulti && (
                 <span data-testid="included-photos-note">
                   {' '}
-                  from {includedCount} of {photos.length} photos
+                  {t.fromPhotos(includedCount, photos.length)}
                 </span>
               )}
             </p>
@@ -280,34 +279,34 @@ export function ResultsPanel({
             data-testid="verdict-badge"
             className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${verdictInfo.classes}`}
           >
-            {verdictInfo.label}
+            {t[verdictInfo.label]}
           </span>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="rounded-lg bg-slate-50 p-3">
-            <p className="text-xs text-slate-500">Suggested Purchase Price</p>
+            <p className="text-xs text-slate-500">{t.suggested}</p>
             <p className="mt-1 text-lg font-bold text-slate-900" data-testid="suggested-price">
               {formatMoney(pricing.suggested_price, pricing.currency)}
             </p>
             {pricing.price_per_pallet_avg !== null && (
               <p className="mt-0.5 text-xs text-slate-500">
-                {countOnly ? 'Flat' : 'Avg'} {formatMoney(pricing.price_per_pallet_avg, pricing.currency)} / pallet
+                {countOnly ? t.flat : t.avg} {formatMoney(pricing.price_per_pallet_avg, pricing.currency)} {t.perPallet}
               </p>
             )}
           </div>
 
           <div className="rounded-lg bg-slate-50 p-3">
-            <p className="text-xs text-slate-500">Seller Price (Whole Lot)</p>
+            <p className="text-xs text-slate-500">{t.sellerLot}</p>
             <p className="mt-1 text-lg font-bold text-slate-900" data-testid="seller-price">
               {pricing.seller_price !== null
                 ? formatMoney(pricing.seller_price, listing?.currency || pricing.currency)
-                : 'Not stated'}
+                : t.notStated}
             </p>
           </div>
 
           <div className="rounded-lg bg-slate-50 p-3">
-            <p className="text-xs text-slate-500">Difference vs Suggested</p>
+            <p className="text-xs text-slate-500">{t.diff}</p>
             <p className="mt-1 text-lg font-bold text-slate-900" data-testid="difference-pct">
               {formatDiffPct(pricing.difference_pct)}
             </p>
@@ -323,10 +322,10 @@ export function ResultsPanel({
       >
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-slate-800">
-            {countOnly ? 'Price Breakdown' : 'Breakdown by Class'}
+            {countOnly ? t.priceBreakdown : t.byClass}
           </h3>
           <span className="text-xs font-medium text-slate-500">
-            Total: {summary.total}
+            {t.sum}: {summary.total}
           </span>
         </div>
 
@@ -335,23 +334,23 @@ export function ResultsPanel({
             <thead>
               <tr className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 sm:text-xs">
                 {countOnly ? (
-                  <th className="py-2 pr-2 sm:pr-3">Pallets</th>
+                  <th className="py-2 pr-2 sm:pr-3">{t.pallets}</th>
                 ) : (
                   <>
-                    <th className="py-2 pr-2 sm:pr-3">Type</th>
-                    <th className="py-2 pr-2 sm:pr-3">Grade</th>
+                    <th className="py-2 pr-2 sm:pr-3">{t.type}</th>
+                    <th className="py-2 pr-2 sm:pr-3">{t.grade}</th>
                   </>
                 )}
-                <th className="py-2 pr-2 text-right sm:pr-3">Count</th>
-                <th className="py-2 pr-2 text-right sm:pr-3">Unit Price</th>
-                <th className="py-2 text-right">Subtotal</th>
+                <th className="py-2 pr-2 text-right sm:pr-3">{t.count}</th>
+                <th className="py-2 pr-2 text-right sm:pr-3">{t.unit}</th>
+                <th className="py-2 text-right">{t.subtotal}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {summary.by_class.length === 0 ? (
                 <tr>
                   <td colSpan={countOnly ? 4 : 5} className="py-4 text-center text-xs text-slate-500">
-                    {countOnly ? 'No pallets counted.' : 'No pallets detected.'}
+                    {countOnly ? t.noneCounted : t.noneDetected}
                   </td>
                 </tr>
               ) : (
@@ -363,18 +362,18 @@ export function ResultsPanel({
                       {countOnly ? (
                         <td className="py-2.5 pr-2 font-medium text-slate-800 sm:pr-3">
                           {unsorted
-                            ? 'Unsorted pallets'
-                            : `${formatTypeLabel(row.type)}, ${formatGradeLabel(row.grade)}`}
+                            ? t.unsortedPallets
+                            : `${formatTypeLabel(row.type, t)}, ${formatGradeLabel(row.grade, t)}`}
                         </td>
                       ) : (
                         <>
                           <td className="py-2.5 pr-2 font-medium text-slate-800 sm:pr-3">
-                            {unsorted ? 'Unsorted' : formatTypeLabel(row.type)}
+                            {unsorted ? t.unsorted : formatTypeLabel(row.type, t)}
                           </td>
                           <td className="py-2.5 pr-2 sm:pr-3">
                             <span className="inline-flex items-center gap-1.5 text-slate-700">
                               <span className={`h-2 w-2 shrink-0 rounded-full ${style.dotColor}`} />
-                              {formatGradeLabel(row.grade)}
+                              {formatGradeLabel(row.grade, t)}
                             </span>
                           </td>
                         </>
@@ -400,35 +399,35 @@ export function ResultsPanel({
       {/* Listing Fields & Explanation */}
       <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <h3 className="text-sm font-semibold text-slate-800">Listing Details</h3>
+          <h3 className="text-sm font-semibold text-slate-800">{t.details}</h3>
           {listing === null ? (
-            <p className="mt-2 text-xs text-slate-500">No listing text was provided.</p>
+            <p className="mt-2 text-xs text-slate-500">{t.noListing}</p>
           ) : (
             <dl className="mt-3 space-y-2 text-sm">
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500">Claimed quantity</dt>
+                <dt className="text-slate-500">{t.claimed}</dt>
                 <dd className="font-medium text-slate-900">
-                  {listing.claimed_quantity !== null ? listing.claimed_quantity : 'Not found'}
+                  {listing.claimed_quantity !== null ? listing.claimed_quantity : t.notFound}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500">City</dt>
+                <dt className="text-slate-500">{t.city}</dt>
                 <dd className="font-medium text-slate-900">
-                  {listing.city ?? 'Not found'}
+                  {listing.city ?? t.notFound}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500">Seller price</dt>
+                <dt className="text-slate-500">{t.seller}</dt>
                 <dd className="font-medium text-slate-900">
                   {listing.seller_price !== null
                     ? formatMoney(listing.seller_price, listing.currency)
-                    : 'Not found'}
+                    : t.notFound}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500">Currency</dt>
+                <dt className="text-slate-500">{t.currency}</dt>
                 <dd className="font-medium text-slate-900">
-                  {listing.currency ?? 'Not found'}
+                  {listing.currency ?? t.notFound}
                 </dd>
               </div>
             </dl>
@@ -439,7 +438,7 @@ export function ResultsPanel({
           aria-busy={isRepricing}
           className={`rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 ${valuationState}`}
         >
-          <h3 className="text-sm font-semibold text-slate-800">Explanation &amp; Notes</h3>
+          <h3 className="text-sm font-semibold text-slate-800">{t.notes}</h3>
           <p className="mt-2 text-sm leading-relaxed text-slate-700" data-testid="explanation-text">
             {explanation}
           </p>
@@ -456,10 +455,10 @@ export function ResultsPanel({
       {/* Meta Footer */}
       <footer className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-100/70 px-3.5 py-2 text-xs text-slate-500">
         <span>
-          Detector: <strong className="text-slate-700">{meta.detector}</strong> ({meta.model_version})
+          {t.detector}: <strong className="text-slate-700">{meta.detector}</strong> ({meta.model_version})
         </span>
         <span>
-          LLM provider: <strong className="text-slate-700">{meta.llm_provider}</strong>
+          {t.provider}: <strong className="text-slate-700">{meta.llm_provider}</strong>
         </span>
       </footer>
     </div>

@@ -1,3 +1,4 @@
+import { LanguageProvider, useT } from './i18n';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { analyzeLot, ApiClientError, repriceLot } from './api/client';
 import { PhotoUpload, type SelectedPhoto } from './components/PhotoUpload';
@@ -39,6 +40,11 @@ function errorMessage(err: unknown, fallback: string): string {
 let photoKeySeq = 0;
 
 export function App() {
+  return <LanguageProvider><PalletApp /></LanguageProvider>;
+}
+
+function PalletApp() {
+  const { t, language, changeLanguage } = useT();
   const [photos, setPhotos] = useState<SelectedPhoto[]>([]);
   const [listingText, setListingText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -121,7 +127,7 @@ export function App() {
     e.preventDefault();
     if (inFlightRef.current) return;
     if (photos.length === 0) {
-      setError('Please upload a pallet stack photo before analyzing.');
+      setError(t.uploadFirst);
       return;
     }
 
@@ -135,6 +141,7 @@ export function App() {
       const data = await analyzeLot(
         submitted.map((p) => p.file),
         listingText,
+        undefined, t,
       );
       confirmedPhotosRef.current = data.photos;
       setAnalysis({
@@ -143,7 +150,7 @@ export function App() {
         originalStacks: new Map(data.photos.flatMap((p) => p.stacks ?? []).map((st) => [st.id, st])),
       });
     } catch (err) {
-      setError(errorMessage(err, 'An unexpected error occurred while analyzing the lot.'));
+      setError(errorMessage(err, t.analysisError));
     } finally {
       inFlightRef.current = false;
       setIsLoading(false);
@@ -159,7 +166,7 @@ export function App() {
     const controller = new AbortController();
     repriceAbortRef.current = controller;
     try {
-      const priced = await repriceLot(repriceRequest(next), controller.signal);
+      const priced = await repriceLot(repriceRequest(next), controller.signal, t);
       if (controller.signal.aborted) return;
       const counts = new Map((priced.photos ?? []).map((p) => [p.index, p.count]));
       const withCounts = (photos: PhotoResult[]) =>
@@ -183,7 +190,7 @@ export function App() {
       // Revert: summary/pricing still describe the last state the server priced.
       const confirmed = confirmedPhotosRef.current;
       setAnalysis((a) => a && { ...a, result: { ...a.result, photos: confirmed } });
-      setRepriceError(errorMessage(err, 'An unexpected error occurred.'));
+      setRepriceError(errorMessage(err, t.unexpected));
     } finally {
       if (repriceAbortRef.current === controller) {
         repriceAbortRef.current = null;
@@ -258,12 +265,21 @@ export function App() {
               PalletScan
             </h1>
             <p className="text-xs text-slate-500 sm:text-sm">
-              Used pallet lot inspection and purchase price estimator
+              {t.subtitle}
             </p>
           </div>
           <span className="hidden rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 sm:inline-block">
-            Euro &amp; Standard Pallets
+            {t.types}
           </span>
+          <div role="group" aria-label={t.language} className="ml-3 flex rounded-lg bg-slate-100 p-1">
+            {(['ru', 'en'] as const).map((lang) => (
+              <button key={lang} type="button" lang={lang} aria-pressed={language === lang}
+                onClick={() => changeLanguage(lang)}
+                className="rounded-md px-3 py-2 text-sm font-semibold aria-pressed:bg-slate-900 aria-pressed:text-white">
+                {lang.toUpperCase()}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
@@ -290,7 +306,7 @@ export function App() {
                   htmlFor="listing-text-input"
                   className="block text-sm font-medium text-slate-700"
                 >
-                  OLX listing text (optional)
+                  {t.listing}
                 </label>
                 <textarea
                   id="listing-text-input"
@@ -298,7 +314,7 @@ export function App() {
                   disabled={isLoading}
                   value={listingText}
                   onChange={(e) => setListingText(e.target.value)}
-                  placeholder="Paste the seller's listing text here (e.g., Продам 20 поддонов евро в Алматы, 55 000 тг за всё)..."
+                  placeholder={t.placeholder}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:bg-slate-100"
                 />
               </div>
@@ -340,10 +356,10 @@ export function App() {
                         d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
                       />
                     </svg>
-                    Analyzing lot...
+                    {t.analyzing}
                   </>
                 ) : (
-                  'Analyze'
+                  t.analyze
                 )}
               </button>
             </form>
@@ -352,7 +368,7 @@ export function App() {
           {/* Results Column */}
           <section
             ref={resultsRef}
-            aria-label="Analysis results"
+            aria-label={t.results}
             aria-busy={isLoading}
             className="scroll-mt-4 lg:col-span-7"
           >
@@ -367,7 +383,7 @@ export function App() {
                   aria-hidden="true"
                 />
                 <p className="mt-3 text-sm font-medium text-slate-700">
-                  Detecting pallets and estimating lot price...
+                  {t.loading}
                 </p>
               </div>
             )}
@@ -390,11 +406,11 @@ export function App() {
             {!isLoading && !result && (
               <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white/70 p-10 text-center">
                 <p className="text-sm font-medium text-slate-700">
-                  No analysis yet
+                  {t.empty}
                 </p>
                 <p className="mt-1 max-w-sm text-xs text-slate-500">
-                  Upload side-view photos of a pallet stack (one or several per lot), optionally
-                  paste the OLX listing text, and click Analyze to see detections and the suggested purchase price.
+                  {t.instructions}
+
                 </p>
               </div>
             )}

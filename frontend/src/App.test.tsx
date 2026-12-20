@@ -1,3 +1,4 @@
+import { LanguageProvider } from './i18n';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,6 +60,7 @@ function makeMockResponse(overrides: Partial<AnalyzeResponse> = {}): AnalyzeResp
 
 describe('PalletScan App', () => {
   beforeEach(() => {
+    localStorage.setItem('palletscan.language', 'en');
     vi.restoreAllMocks();
   });
 
@@ -178,6 +180,7 @@ describe('PalletScan App', () => {
         imageInfo={{ width: 1280, height: 960 }}
         detections={detections}
       />,
+      { wrapper: LanguageProvider },
     );
 
     const img = container.querySelector('img')!;
@@ -217,6 +220,7 @@ describe('PalletScan App', () => {
     const user = userEvent.setup();
     const { container } = render(
       <DetectionOverlay imageUrl="blob:test" imageInfo={{ width: 1280, height: 960 }} detections={detections} />,
+      { wrapper: LanguageProvider },
     );
     const img = container.querySelector('img')!;
     Object.defineProperty(img, 'clientWidth', { value: 640, configurable: true });
@@ -278,4 +282,19 @@ describe('PalletScan App', () => {
     await user.click(screen.getByRole('button', { name: /^analyze$/i }));
     expect(await screen.findByTestId('error-alert')).toHaveTextContent(/expected format/i);
   });
+});
+
+it('defaults to Russian and preserves the listing and language across switches', () => {
+  localStorage.removeItem('palletscan.language');
+  const { unmount } = render(<App />);
+  expect(screen.getByRole('button', { name: 'Анализ' })).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Алматы' } });
+  fireEvent.click(screen.getByRole('button', { name: 'EN' }));
+  expect(screen.getByRole('textbox')).toHaveValue('Алматы');
+  expect(document.documentElement.lang).toBe('en');
+  unmount();
+  render(<App />);
+  expect(screen.getByRole('button', { name: 'Analyze' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'RU' }));
+  expect(localStorage.getItem('palletscan.language')).toBe('ru');
 });

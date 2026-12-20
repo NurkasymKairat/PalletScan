@@ -1,3 +1,4 @@
+import { LanguageProvider } from './i18n';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -123,6 +124,7 @@ function layoutImages(container: ParentNode = document) {
 describe('count-only model', () => {
   let urlSeq = 0;
   beforeEach(() => {
+    localStorage.setItem('palletscan.language', 'en');
     vi.restoreAllMocks();
     urlSeq = 0;
     vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:photo-${++urlSeq}`);
@@ -210,6 +212,7 @@ describe('count-only model', () => {
     const user = userEvent.setup();
     const { container } = render(
       <DetectionOverlay imageUrl="blob:test" imageInfo={{ width: 1280, height: 960 }} detections={detections} countOnly />,
+      { wrapper: LanguageProvider },
     );
     layoutImages(container);
 

@@ -1,3 +1,4 @@
+import { useT } from '../i18n';
 import { useMemo, useState } from 'react';
 import type { PhotoResult, Stack } from '../types/api';
 import { orderStacks } from '../utils/stacks';
@@ -29,6 +30,7 @@ export function StackPhotoView({
   onStackCountChange,
   onStackReset,
 }: StackPhotoViewProps) {
+  const { t } = useT();
   const [activeStackId, setActiveStackId] = useState<number | null>(null);
   const stacks = useMemo(() => orderStacks(photo.stacks), [photo.stacks]);
   // Blocks in no stack's list: the other edge / middle of a stack (only one edge is counted) and
@@ -64,11 +66,8 @@ export function StackPhotoView({
           className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"
           data-testid="unassigned-note"
         >
-          {unassignedBlocks} block{unassignedBlocks === 1 ? ' was' : 's were'} found outside any
-          stack box (grey, dashed on the photo).{' '}
-          {unassignedGroup.count > 0
-            ? `${unassignedBlocks === 1 ? 'It adds' : 'They add'} ${unassignedGroup.count} pallet${unassignedGroup.count === 1 ? '' : 's'} to this photo; correct the number under "Outside any stack" if needed.`
-            : `${unassignedBlocks === 1 ? 'It is' : 'They are'} not counted; set a number under "Outside any stack" if needed.`}
+          {t.outsideHint(unassignedBlocks, unassignedGroup.count)}
+
         </p>
       )}
       <StackList

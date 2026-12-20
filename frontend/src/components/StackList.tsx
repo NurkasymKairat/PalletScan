@@ -1,3 +1,4 @@
+import { useT } from '../i18n';
 import { useEffect, useState } from 'react';
 import type { Stack } from '../types/api';
 import {
@@ -36,19 +37,20 @@ export function StackList({
   onCountChange,
   onReset,
 }: StackListProps) {
+  const { t } = useT();
   if (stacks.length === 0) {
     return (
       <p className="text-xs text-slate-500" data-testid="stack-list-empty">
-        No stacks were found in this photo.
+        {t.noStacks}
       </p>
     );
   }
   return (
     <div className="space-y-2">
       <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-        Stacks in this photo
+        {t.stackList}
       </h4>
-      <ul aria-label="Stacks in this photo" data-testid="stack-list" className="space-y-1.5">
+      <ul aria-label={t.stackList} data-testid="stack-list" className="space-y-1.5">
         {stacks.map((s) => (
           <StackRow
             key={s.stack.id}
@@ -63,9 +65,8 @@ export function StackList({
       </ul>
       {uncountedBlocks > 0 && (
         <p className="text-xs text-slate-500" data-testid="uncounted-note">
-          {uncountedBlocks} block{uncountedBlocks === 1 ? ' is' : 's are'} not counted (grey on the
-          photo): only one edge of each stack is counted, and stray blocks outside every stack are
-          ignored.
+          {t.ignored(uncountedBlocks)}
+
         </p>
       )}
     </div>
@@ -82,14 +83,15 @@ interface StackRowProps {
 }
 
 function StackRow({ item, original, isActive, onActiveChange, onCountChange, onReset }: StackRowProps) {
+  const { t } = useT();
   const { stack, number } = item;
   const [draft, setDraft] = useState(String(stack.count));
   // The count can change from outside (reset, reverted after a failed update).
   useEffect(() => setDraft(String(stack.count)), [stack.count]);
 
   const invalid = parseStackCount(draft) === null;
-  const name = stack.unassigned ? 'Outside any stack' : `Stack ${number}`;
-  const lower = stack.unassigned ? 'blocks outside any stack' : `stack ${number}`;
+  const name = stack.unassigned ? t.outside : `${t.stack} ${number}`;
+  const lower = stack.unassigned ? t.outsideLower : `${t.stackLower} ${number}`;
   const changed = isStackChanged(stack, original);
   const errorId = `${stackInputId(stack.id)}-error`;
 
@@ -100,8 +102,8 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
   };
 
   const detail = stack.unassigned
-    ? `${stack.block_ids.length} block${stack.block_ids.length === 1 ? '' : 's'}${stack.method === 'manual' ? ', set by you' : ''}`
-    : methodText(stack.method, stack.layers);
+    ? `${stack.block_ids.length} ${t.blockWord(stack.block_ids.length)}${stack.method === 'manual' ? ', ' + t.manual : ''}`
+    : methodText(stack.method, stack.layers, t);
 
   return (
     <li
@@ -146,7 +148,7 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
         <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white">
           <button
             type="button"
-            aria-label={`Decrease ${lower}`}
+            aria-label={`${t.decrease} ${lower}`}
             disabled={stack.count <= STACK_COUNT_MIN}
             onClick={() => commit(stack.count - 1)}
             className="h-9 w-9 rounded-l-lg text-lg font-semibold leading-none text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40"
@@ -161,7 +163,7 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
             max={STACK_COUNT_MAX}
             step={1}
             value={draft}
-            aria-label={`Pallets in ${lower}`}
+            aria-label={`${t.inStack} ${lower}`}
             aria-invalid={invalid}
             aria-describedby={invalid ? errorId : undefined}
             data-testid={`stack-input-${stack.id}`}
@@ -182,7 +184,7 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
           />
           <button
             type="button"
-            aria-label={`Increase ${lower}`}
+            aria-label={`${t.increase} ${lower}`}
             disabled={stack.count >= STACK_COUNT_MAX}
             onClick={() => commit(stack.count + 1)}
             className="h-9 w-9 rounded-r-lg text-lg font-semibold leading-none text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40"
@@ -194,17 +196,17 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
           <button
             type="button"
             data-testid={`stack-reset-${stack.id}`}
-            aria-label={`Reset ${lower} to ${stackCountText(original)} (${methodText(original.method)})`}
+            aria-label={`${t.resetLabel} ${lower} ${t.to} ${stackCountText(original)} (${methodText(original.method, undefined, t)})`}
             onClick={() => onReset(stack.id)}
             className="h-9 rounded-lg px-2 text-xs font-medium text-slate-600 underline-offset-2 hover:bg-slate-100 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
-            Reset
+            {t.reset}
           </button>
         )}
       </div>
       {invalid && (
         <p id={errorId} role="alert" className="w-full text-xs text-rose-700">
-          Enter a whole number from {STACK_COUNT_MIN} to {STACK_COUNT_MAX}.
+          {t.range(STACK_COUNT_MIN, STACK_COUNT_MAX)}
         </p>
       )}
     </li>

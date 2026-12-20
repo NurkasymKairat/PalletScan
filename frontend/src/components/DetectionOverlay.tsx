@@ -1,3 +1,4 @@
+import { useT } from '../i18n';
 import { useMemo, useState } from 'react';
 import { useImagePlacement } from '../hooks/useImagePlacement';
 import type { Detection, ImageInfo, PalletGrade } from '../types/api';
@@ -53,6 +54,7 @@ export function DetectionOverlay({
   photoLabel,
   countOnly = false,
 }: DetectionOverlayProps) {
+  const { t } = useT();
   const {
     imgRef,
     frameRef,
@@ -77,7 +79,7 @@ export function DetectionOverlay({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-slate-800">
-          Detected Pallets ({detections.length})
+          {t.detected} ({detections.length})
         </h3>
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
           {detections.length > 0 && (
@@ -88,7 +90,7 @@ export function DetectionOverlay({
                 onChange={(e) => setShowLabels(e.target.checked)}
                 className="h-3.5 w-3.5 rounded border-slate-400"
               />
-              Labels
+              {t.labels}
             </label>
           )}
           {!countOnly &&
@@ -97,7 +99,7 @@ export function DetectionOverlay({
               return (
                 <span key={grade} className="inline-flex items-center gap-1.5" data-testid={`legend-${grade}`}>
                   <span className={`h-2.5 w-2.5 rounded-sm ${style.dotColor}`} aria-hidden="true" />
-                  {style.label}
+                  {t[style.label]}
                 </span>
               );
             })}
@@ -111,7 +113,7 @@ export function DetectionOverlay({
         <img
           ref={imgRef}
           src={imageUrl}
-          alt={`${photoLabel ? `${photoLabel}: analyzed` : 'Analyzed'} pallet stack with ${detections.length} detected pallet${detections.length === 1 ? '' : 's'}`}
+          alt={t.palletAlt(photoLabel, detections.length)}
           onLoad={measureImage}
           className="block h-auto max-h-[70vh] w-auto max-w-full select-none"
         />
@@ -175,7 +177,7 @@ export function DetectionOverlay({
                   data-number={number}
                   onMouseEnter={() => setActiveId(det.id)}
                   onMouseLeave={() => setActiveId(null)}
-                  title={`Pallet ${number} of ${detections.length} · ${confPct}%`}
+                  title={`${t.pallet} ${number} ${t.of} ${detections.length} · ${confPct}%`}
                   style={{
                     ...boxStyle,
                     borderColor: style.borderColor,
@@ -205,7 +207,7 @@ export function DetectionOverlay({
               );
             }
 
-            const typeText = shortTypeLabel(det.type);
+            const typeText = shortTypeLabel(det.type, t);
             return (
               <div
                 key={det.id}
@@ -213,7 +215,7 @@ export function DetectionOverlay({
                 data-grade={det.grade}
                 onMouseEnter={() => setActiveId(det.id)}
                 onMouseLeave={() => setActiveId(null)}
-                title={`#${det.id} ${typeText} · ${style.label} · ${confPct}%`}
+                title={`#${det.id} ${typeText} · ${t[style.label]} · ${confPct}%`}
                 style={{
                   ...boxStyle,
                   borderColor: style.borderColor,
@@ -239,10 +241,10 @@ export function DetectionOverlay({
       </div>
 
       <p className="text-xs text-slate-500">
-        {detections.length === 0 && 'No pallets were detected in this photo. '}
-        Original resolution: {imageInfo.width} × {imageInfo.height} px
+        {detections.length === 0 && t.noDetection}
+        {t.resolution}: {imageInfo.width} × {imageInfo.height} px
         {usePixelScaling &&
-          ` · Displayed at ${Math.round(renderedSize.width)} × ${Math.round(renderedSize.height)} px`}
+          ` · ${t.displayed} ${Math.round(renderedSize.width)} × ${Math.round(renderedSize.height)} px`}
       </p>
     </div>
   );

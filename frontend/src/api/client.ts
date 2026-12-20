@@ -1,3 +1,4 @@
+import { en, type Messages } from '../i18n';
 import type {
   AnalyzeResponse,
   Meta,
@@ -21,8 +22,8 @@ export function getApiBaseUrl(): string {
   return import.meta.env.DEV ? '' : DEFAULT_API_URL;
 }
 
-function describeBaseUrl(baseUrl: string): string {
-  return baseUrl || 'the Vite dev proxy target (VITE_PROXY_TARGET, default http://localhost:8000)';
+function describeBaseUrl(baseUrl: string, t: Messages): string {
+  return baseUrl || t.proxy;
 }
 
 export class ApiClientError extends Error {
@@ -46,7 +47,7 @@ export const MAX_PHOTOS = 10;
 export const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 export const MAX_TOTAL_BYTES = 80 * 1024 * 1024;
 
-async function sendRequest(url: string, init: RequestInit, baseUrl: string): Promise<unknown> {
+async function sendRequest(url: string, init: RequestInit, baseUrl: string, t: Messages): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, init);
@@ -55,13 +56,13 @@ async function sendRequest(url: string, init: RequestInit, baseUrl: string): Pro
       throw err;
     }
     throw new ApiClientError(
-      `Backend is unavailable at ${describeBaseUrl(baseUrl)}. Make sure the FastAPI server is running.`,
+      t.network(describeBaseUrl(baseUrl, t)),
       'network',
     );
   }
 
   if (!response.ok) {
-    let detail = `Request failed with status ${response.status}`;
+    let detail = t.status(response.status);
     try {
       const body = (await response.json()) as { detail?: unknown };
       if (typeof body?.detail === 'string' && body.detail.trim()) {
@@ -86,13 +87,13 @@ async function sendRequest(url: string, init: RequestInit, baseUrl: string): Pro
   try {
     return await response.json();
   } catch {
-    throw new ApiClientError('Received an invalid JSON response from backend.', 'invalid_response');
+    throw new ApiClientError(t.invalidJson, 'invalid_response');
   }
 }
 
-function invalidFormat(): ApiClientError {
+function invalidFormat(t: Messages): ApiClientError {
   return new ApiClientError(
-    'Backend response does not match the expected format (see docs/API.md).',
+    t.invalidFormat,
     'invalid_response',
   );
 }
@@ -111,6 +112,7 @@ export async function analyzeLot(
   photos: File[],
   listingText: string,
   signal?: AbortSignal,
+  t: Messages = en,
 ): Promise<NormalizedAnalyzeResponse> {
   const baseUrl = getApiBaseUrl();
   const formData = new FormData();
@@ -127,9 +129,10 @@ export async function analyzeLot(
     `${baseUrl}/api/analyze`,
     { method: 'POST', body: formData, signal },
     baseUrl,
+    t,
   );
   if (!isAnalyzeResponse(data)) {
-    throw invalidFormat();
+    throw invalidFormat(t);
   }
   const normalized = normalizePhotos(data, photos[0]?.name ?? 'photo');
   return {
@@ -163,6 +166,7 @@ export function resolveModelMode(
 export async function repriceLot(
   request: RepriceRequest,
   signal?: AbortSignal,
+  t: Messages = en,
 ): Promise<RepriceResponse> {
   const baseUrl = getApiBaseUrl();
   const data = await sendRequest(
@@ -174,9 +178,10 @@ export async function repriceLot(
       signal,
     },
     baseUrl,
+    t,
   );
   if (!isRepriceResponse(data)) {
-    throw invalidFormat();
+    throw invalidFormat(t);
   }
   return data;
 }

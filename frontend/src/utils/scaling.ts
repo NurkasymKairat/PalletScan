@@ -1,3 +1,4 @@
+import { en, type Messages } from '../i18n';
 import type { Box, ImageInfo, PalletGrade, PalletType, Verdict } from '../types/api';
 
 export interface RenderedSize {
@@ -37,7 +38,7 @@ export function scaleBox(box: Box, image: ImageInfo, rendered: RenderedSize): Sc
 }
 
 export interface GradeStyle {
-  label: string;
+  label: 'unknown' | 'grade1' | 'grade2' | 'repair';
   borderColor: string;
   fillColor: string;
   badgeBg: string;
@@ -50,7 +51,7 @@ export interface GradeStyle {
  * neutral colour that stays visible on wood, concrete and sky, with a dark label badge.
  */
 export const NEUTRAL_STYLE: GradeStyle = {
-  label: 'Unknown',
+  label: 'unknown',
   borderColor: '#22d3ee',
   fillColor: 'rgba(34, 211, 238, 0.08)',
   badgeBg: 'bg-slate-900',
@@ -60,7 +61,7 @@ export const NEUTRAL_STYLE: GradeStyle = {
 
 export const GRADE_STYLES: Record<PalletGrade, GradeStyle> = {
   grade_1: {
-    label: 'Grade 1',
+    label: 'grade1',
     borderColor: '#16a34a',
     fillColor: 'rgba(22, 163, 74, 0.14)',
     badgeBg: 'bg-emerald-700',
@@ -68,7 +69,7 @@ export const GRADE_STYLES: Record<PalletGrade, GradeStyle> = {
     dotColor: 'bg-emerald-500',
   },
   grade_2: {
-    label: 'Grade 2',
+    label: 'grade2',
     borderColor: '#d97706',
     fillColor: 'rgba(217, 119, 6, 0.14)',
     badgeBg: 'bg-amber-700',
@@ -76,7 +77,7 @@ export const GRADE_STYLES: Record<PalletGrade, GradeStyle> = {
     dotColor: 'bg-amber-500',
   },
   needs_repair: {
-    label: 'Needs repair',
+    label: 'repair',
     borderColor: '#dc2626',
     fillColor: 'rgba(220, 38, 38, 0.14)',
     badgeBg: 'bg-rose-700',
@@ -93,19 +94,19 @@ export function gradeStyle(grade: PalletGrade | string | null | undefined): Grad
     : NEUTRAL_STYLE);
 }
 
-export function formatTypeLabel(type: PalletType | string | null | undefined): string {
-  if (type === 'euro') return 'Euro (EUR/EPAL)';
-  if (type === 'standard') return 'Standard';
-  return 'Unknown';
+export function formatTypeLabel(type: PalletType | string | null | undefined, t: Messages = en): string {
+  if (type === t.euro) return 'Euro (EUR/EPAL)';
+  if (type === t.standard) return 'Standard';
+  return t.unknown;
 }
 
 /** Short type text for box labels. */
-export function shortTypeLabel(type: PalletType | string | null | undefined): string {
-  return type === 'euro' || type === 'standard' ? type : 'unknown';
+export function shortTypeLabel(type: PalletType | string | null | undefined, t: Messages = en): string {
+  return type === 'euro' ? t.shortEuro : type === 'standard' ? t.shortStandard : t.shortUnknown;
 }
 
-export function formatGradeLabel(grade: PalletGrade | string | null | undefined): string {
-  return gradeStyle(grade).label;
+export function formatGradeLabel(grade: PalletGrade | string | null | undefined, t: Messages = en): string {
+  return t[gradeStyle(grade).label];
 }
 
 /** A summary row of pallets with neither type nor grade (the only row in count-only mode). */
@@ -134,25 +135,25 @@ export function formatDiffPct(diffPct: number | null | undefined): string {
 }
 
 export interface VerdictDisplay {
-  label: string;
+  label: 'unknown' | 'deal' | 'fair' | 'over';
   classes: string;
 }
 
 export const VERDICT_DISPLAY: Record<Verdict, VerdictDisplay> = {
   good_deal: {
-    label: 'Good deal',
+    label: 'deal',
     classes: 'bg-emerald-100 text-emerald-800 border-emerald-300',
   },
   fair: {
-    label: 'Fair price',
+    label: 'fair',
     classes: 'bg-amber-100 text-amber-800 border-amber-300',
   },
   overpriced: {
-    label: 'Overpriced',
+    label: 'over',
     classes: 'bg-rose-100 text-rose-800 border-rose-300',
   },
   unknown: {
-    label: 'Unknown',
+    label: 'unknown',
     classes: 'bg-slate-100 text-slate-700 border-slate-300',
   },
 };

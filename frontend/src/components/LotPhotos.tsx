@@ -1,3 +1,4 @@
+import { useT } from '../i18n';
 import { useEffect, useState } from 'react';
 import type { PhotoResult } from '../types/api';
 import { DetectionOverlay } from './DetectionOverlay';
@@ -17,10 +18,6 @@ interface LotPhotosProps {
   stackEdit?: StackEditProps;
 }
 
-function pallets(n: number): string {
-  return `${n} pallet${n === 1 ? '' : 's'}`;
-}
-
 /**
  * Photos of a multi-photo lot: a selectable thumbnail strip (wraps on desktop, scrolls
  * sideways on phones) and one large detection overlay for the selected photo.
@@ -34,6 +31,8 @@ export function LotPhotos({
   countOnly = false,
   stackEdit,
 }: LotPhotosProps) {
+  const { t } = useT();
+  const pallets = (n: number) => `${n} ${t.palletWord(n)}`;
   const [selected, setSelected] = useState(photos[0]?.index ?? 0);
   const current = photos.find((p) => p.index === selected) ?? photos[0];
   const position = photos.indexOf(current);
@@ -62,7 +61,7 @@ export function LotPhotos({
       <div className="space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-800">
-            Photos in this lot ({includedCount} of {photos.length} included)
+            {t.lotCount(includedCount, photos.length)}
           </h3>
           {isPending && (
             <span
@@ -74,13 +73,13 @@ export function LotPhotos({
                 className="h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700"
                 aria-hidden="true"
               />
-              Updating valuation...
+              {t.updating}
             </span>
           )}
         </div>
         <p id="lot-photos-hint" className="text-xs leading-relaxed text-slate-500">
-          Counts are summed assuming each photo shows different pallets. Exclude photos that show
-          the same stack from another angle.
+          {t.hint}
+
         </p>
       </div>
 
@@ -90,12 +89,12 @@ export function LotPhotos({
           data-testid="reprice-error"
           className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
         >
-          Could not update the valuation: {repriceError}
+          {t.failed}: {repriceError}
         </div>
       )}
 
       <ul
-        aria-label="Lot photos"
+        aria-label={t.lotPhotos}
         className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible"
       >
         {photos.map((p, pos) => {
@@ -106,7 +105,7 @@ export function LotPhotos({
                 type="button"
                 onClick={() => setSelected(p.index)}
                 aria-pressed={isSelected}
-                aria-label={`Show photo ${pos + 1} (${p.filename}), ${pallets(p.count)}${p.included ? '' : ', excluded'}`}
+                aria-label={`${t.show} ${pos + 1} (${p.filename}), ${pallets(p.count)}${p.included ? '' : t.excludedSuffix}`}
                 data-testid={`photo-thumb-${p.index}`}
                 className={`block w-24 overflow-hidden rounded-lg border-2 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                   isSelected ? 'border-slate-900' : 'border-slate-200 hover:border-slate-400'
@@ -123,7 +122,7 @@ export function LotPhotos({
                   </span>
                   {!p.included && (
                     <span className="absolute bottom-1 left-1 right-1 truncate rounded bg-white/90 px-1 py-0.5 text-center text-[10px] font-semibold text-slate-700">
-                      {p.duplicate_of !== null ? 'Duplicate' : 'Excluded'}
+                      {p.duplicate_of !== null ? t.duplicate : t.excluded}
                     </span>
                   )}
                 </span>
@@ -131,7 +130,7 @@ export function LotPhotos({
                   <span className="flex items-baseline gap-1 px-1.5 py-1 tabular-nums text-slate-700">
                     <span className="text-base font-bold leading-none text-slate-900">{p.count}</span>
                     <span className="text-[11px] font-medium">
-                      pallet{p.count === 1 ? '' : 's'}
+                      {t.palletWord(p.count)}
                     </span>
                   </span>
                 ) : (
@@ -154,12 +153,12 @@ export function LotPhotos({
                   {current.count}
                 </span>{' '}
                 <span className="text-sm font-medium text-slate-600">
-                  pallet{current.count === 1 ? '' : 's'}
+                  {t.palletWord(current.count)}
                 </span>
               </p>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-800">
-                  Photo {position + 1} of {photos.length}
+                  {t.photo} {position + 1}{t.between}{photos.length}
                 </p>
                 <p
                   className="truncate text-xs text-slate-500"
@@ -173,7 +172,7 @@ export function LotPhotos({
           ) : (
             <div className="min-w-0">
               <p className="text-sm font-semibold text-slate-800">
-                Photo {position + 1} of {photos.length}
+                {t.photo} {position + 1}{t.between}{photos.length}
               </p>
               <p
                 className="truncate text-xs text-slate-500"
@@ -195,9 +194,9 @@ export function LotPhotos({
               onChange={(e) => onToggleInclude(current.index, e.target.checked)}
               className="h-4 w-4 rounded border-slate-400 disabled:opacity-50"
             />
-            Include in lot
+            {t.include}
             {pendingIndex === current.index && (
-              <span className="sr-only"> (updating)</span>
+              <span className="sr-only"> {t.pending}</span>
             )}
           </label>
         </div>
@@ -208,16 +207,16 @@ export function LotPhotos({
               data-testid={`duplicate-badge-${current.index}`}
               className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"
             >
-              Flagged as a possible duplicate of photo {numberOf(current.duplicate_of)}; included by
-              you.
+              {t.possible(numberOf(current.duplicate_of))}
+
             </p>
           ) : (
             <p
               data-testid={`duplicate-badge-${current.index}`}
               className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
             >
-              Looks like a duplicate of photo {numberOf(current.duplicate_of)} - excluded. Turn on
-              &quot;Include in lot&quot; if it shows different pallets.
+              {t.duplicateWarning(numberOf(current.duplicate_of))}
+
             </p>
           ))}
 
@@ -226,7 +225,7 @@ export function LotPhotos({
             key={current.index}
             photo={current}
             imageUrl={imageUrls[current.index]}
-            photoLabel={`Photo ${position + 1}`}
+            photoLabel={`${t.photo} ${position + 1}`}
             {...stackEdit}
           />
         ) : (
@@ -235,7 +234,7 @@ export function LotPhotos({
             imageUrl={imageUrls[current.index]}
             imageInfo={current.image}
             detections={current.detections}
-            photoLabel={`Photo ${position + 1}`}
+            photoLabel={`${t.photo} ${position + 1}`}
             countOnly={countOnly}
           />
         )}

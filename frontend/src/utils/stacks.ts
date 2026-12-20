@@ -1,3 +1,4 @@
+import { en, type Messages } from '../i18n';
 import type { Detection, PhotoResult, Stack, StackMethod } from '../types/api';
 
 /** Limits of a stack count accepted by POST /api/reprice. */
@@ -50,22 +51,22 @@ export function numberStackBlocks(
 }
 
 /** "counted by blocks" etc. for a stack's method (`layers`: of the counted edge, if known). */
-export function methodText(method: StackMethod | string, layers?: number | null): string {
+export function methodText(method: StackMethod | string, layers?: number | null, t: Messages = en): string {
   switch (method) {
     case 'blocks':
-      return 'counted by blocks';
+      return t.blocks;
     case 'pairs':
       return layers
-        ? `counted from the long side: ${layers} layers × 2 − 1, ±1`
-        : 'counted from the long side, ±1';
+        ? t.layers(layers)
+        : t.pairs;
     case 'height':
-      return 'estimated from height';
+      return t.height;
     case 'default':
-      return 'default full stack';
+      return t.full;
     case 'manual':
-      return 'set by you';
+      return t.manual;
     default:
-      return 'estimated';
+      return t.estimated;
   }
 }
 

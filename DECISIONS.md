@@ -113,3 +113,7 @@ Log of technical and tooling decisions. Newest at the bottom.
 - Longer training on the same renders (38 more epochs at 1024 px; mAP50 0.80 -> 0.83) did not help: synthetic count error stayed at 2.1-2.3 pallets, and on the real photos the model lost the fourth stack of a row and merged a half stack with the row behind it, with results that changed between the last and the best epoch. The 13-epoch model is kept. Conclusion: more epochs on the same renders are not the bottleneck; real labelled photos are.
 - That experiment exposed a bug: a narrow false stack box estimated from another stack's height/width ratio got 106 pallets. The height estimate is now capped at 1.5 x the counted stack.
 - The app was run end to end with the renders-only weights on the four photos (API and browser): same counts as the offline evaluation.
+
+## 18. Nursayat — bilingual interface and testing tools
+- I used OpenAI Codex to implement the Russian and English dictionaries, language switch, stack hints and Vitest coverage, and to run the project checks.
+- Russian is the default. The browser remembers the selection. The client preserves server notes and explanations as received.
