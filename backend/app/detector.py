@@ -499,6 +499,7 @@ def detect_raw(image: Image.Image) -> RawDetections:
     if imgsz:
         kwargs["imgsz"] = imgsz
     if _state["mode"] == "stack_block":
+        conf = config.stack_block_conf_threshold()
         kwargs["max_det"] = 1000  # 4 stacks x 25 blocks is already 100 boxes
     # Ultralytics predictors keep per-call state and are not thread-safe; FastAPI runs
     # requests in a thread pool, so concurrent uploads must not share predict().

@@ -242,3 +242,14 @@ def llm_cooldown() -> float:
         return max(0.0, float(_env("LLM_COOLDOWN", "60")))
     except ValueError:
         return 60.0
+
+
+def stack_block_conf_threshold() -> float:
+    """PALLET_BLOCK_CONF: confidence for a stack + block model (stacks and blocks alike).
+    Lower than PALLET_CONF: a missed block removes a pallet from the count, while a stray
+    false block is ignored by the layer rule. 0.25 was the best of 0.2-0.35 on the synthetic
+    validation set and the trader's photos (DECISIONS.md, entry 17)."""
+    try:
+        return float(_env("PALLET_BLOCK_CONF", "0.25"))
+    except ValueError:
+        return 0.25

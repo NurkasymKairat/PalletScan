@@ -337,7 +337,7 @@ must be installed in the same environment. Without usable weights the backend fa
 to its mock detector; `--source yolo` (and the vision row of the pricing eval) therefore
 **refuses to run when the detector is mock** and says why. `--allow-mock` overrides this for
 debugging only - mock numbers are meaningless. The detector uses the same confidence threshold
-as the app (`PALLET_CONF`, default 0.35) and the same weights path (`PALLET_MODEL_PATH`).
+as the app (`PALLET_CONF`, default 0.35; `PALLET_BLOCK_CONF`, default 0.25, for a stack + block model) and the same weights path (`PALLET_MODEL_PATH`).
 
 ### 1. Detection, counting and grading - `eval/eval_detection.py`
 

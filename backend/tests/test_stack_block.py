@@ -343,8 +343,10 @@ def test_predict_uses_sidecar_imgsz_env_override_and_max_det(monkeypatch, tmp_pa
     class Model(NamedFakeYOLO):
         def predict(self, image, conf, verbose, **kwargs):
             calls.append(kwargs)
+            confs.append(conf)
             return [self.result]
 
+    confs = []
     weights = tmp_path / "pallet.pt"
     (tmp_path / "pallet.json").write_text(json.dumps({"imgsz": 1280, "args": {"imgsz": 640}}))
     _use_fake_weights(monkeypatch, tmp_path, lambda p: Model(fake_result([], [], [], names=SB), SB))
@@ -354,6 +356,9 @@ def test_predict_uses_sidecar_imgsz_env_override_and_max_det(monkeypatch, tmp_pa
     monkeypatch.setenv("PALLET_IMGSZ", "960")
     detector.detect(Image.new("RGB", (64, 48)))
     assert calls[-1]["imgsz"] == 960
+    monkeypatch.setenv("PALLET_BLOCK_CONF", "0.4")   # stack + block models have their own threshold
+    detector.detect(Image.new("RGB", (64, 48)))
+    assert confs == [0.25, 0.25, 0.4]
 
 
 def test_old_sidecar_args_imgsz_and_no_sidecar(monkeypatch, tmp_path):
@@ -619,3 +624,11 @@ def test_real_ultralytics_nms_still_removes_duplicate_block():
     b = (100, 100, 120, 140)
     dup = (101, 101, 121, 141)
     assert _nms([b, dup], [1, 1], [0.9, 0.8]) == 1
+
+
+def test_height_estimate_is_capped_for_a_narrow_far_box():
+    # A thin false "stack" box far from the counted one must not explode through height/width.
+    thin = (900, 100, 940, 700)
+    out = count_photo([STACK, thin], face20(), IMG)
+    assert height_ratio(thin, STACK) > 4
+    assert (out[1].method, out[1].count) == ("height", 30)

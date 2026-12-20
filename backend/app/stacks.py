@@ -250,6 +250,11 @@ def blocks_reliable(blocks: Sequence[BoxT], image_size: tuple[int, int], setting
     return True
 
 
+# A stack estimated from its box is never taken as more than this many times a stack counted
+# by blocks: a narrow false box far from the reference otherwise gives absurd numbers.
+MAX_HEIGHT_RATIO = 1.5
+
+
 def height_ratio(box: BoxT, ref: BoxT, same_depth_tol: float = SAME_DEPTH_TOL) -> float:
     """How many times more pallets `box` holds than `ref`, from the two stack boxes alone.
 
@@ -297,7 +302,8 @@ def count_photo(stacks: Sequence[BoxT], blocks: Sequence[BoxT], image_size: tupl
         if edge is not None:
             count, method, layers = edge.count, ("blocks" if edge.pairs_visible else "pairs"), edge.layers
         elif refs:
-            estimates = [edges[r].count * height_ratio(box, stacks[r]) for r in refs]
+            estimates = [edges[r].count * min(height_ratio(box, stacks[r]), MAX_HEIGHT_RATIO)
+                         for r in refs]
             count, method = max(1, int(round(statistics.median(estimates)))), "height"
         else:
             count, method = int(settings.full_stack_size), "default"
