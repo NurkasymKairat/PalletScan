@@ -576,3 +576,27 @@ mode (including stack + block) (from `yolo11n.yaml`, no download, ~10 s each on 
 | Stack counted as `default` (20) although it has visible blocks | Its blocks were not found or are smaller than 0.6 % of the photo's longer side: train at 1280, step closer, or correct the count in the app. |
 | Colab: `clone failed` | Repository is private: use `https://<token>@github.com/...` in `REPO_URL`, or make it public. |
 
+
+### Offline zero-shot errors by photo group
+
+Run from the repository root with the evaluation dependencies installed. Use the saved
+JSON from `zero_shot.py`. The report never calls a provider or reads photos.
+
+```bash
+python ml/baseline/group_report.py --predictions ml/eval/results/llm_baseline.json --labels ml/datasets/pallets/groups.csv
+```
+
+For real photos, extend a **copy** of the trader counts with three annotations.
+The header is `photo,count,stacks,orientation,scene`. Match exact image filenames.
+Use front-row pallet totals and front-row stack counts. Mark the short face or corner
+as `face`, long side as `side`, both views in one photo as `mixed`. Use `yard` or `truck`.
+For renders, replace `--labels ...` with `--meta path/to/dataset/meta`. Only kept stacks
+contribute. Single, corner, row and yard renders are outdoor scenes grouped under yard.
+
+`ml/eval/results/baseline_groups.md` and `baseline_groups.csv` contain the overall
+and grouped photo counts, MAE, signed bias (prediction minus truth), exact and
+within-one percentages. Each photo contributes once per dimension. The baseline
+predicts individual pallet boxes, so a mixed photo has only one total error.
+Missing or failed responses are excluded and reported in the Markdown coverage
+summary. A successful empty detection list counts as zero. Empty groups have blank
+CSV metrics. No matches means no new report.
