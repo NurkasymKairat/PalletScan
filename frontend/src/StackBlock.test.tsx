@@ -605,6 +605,10 @@ describe('vehicle estimate', () => {
     expect(screen.getByTestId('vehicle-total').textContent).toContain('700');   // 25 x 11 + 25 x 17
     fireEvent.change(screen.getByTestId('vehicle-rows-side'), { target: { value: '10' } });
     expect(screen.getByTestId('vehicle-total').textContent).toContain('525');
+    fireEvent.click(screen.getByTestId('vehicle-truck5'));
+    expect(screen.getByTestId('vehicle-total').textContent).toContain('300');   // 25 x 5 + 25 x 7
+    fireEvent.click(screen.getByTestId('vehicle-truck7'));
+    expect(screen.getByTestId('vehicle-total').textContent).toContain('375');   // 25 x 6 + 25 x 9
     fireEvent.click(screen.getByTestId('vehicle-van'));
     expect(screen.getByTestId('vehicle-total').textContent).toContain('125');   // 25 x 2 + 25 x 3
   });

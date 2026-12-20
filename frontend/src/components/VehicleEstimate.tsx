@@ -3,16 +3,20 @@ import { useT } from '../i18n';
 import type { PhotoResult } from '../types/api';
 import { formatMoney } from '../utils/scaling';
 
-type Vehicle = 'none' | 'truck' | 'van';
+type Vehicle = 'none' | 'van' | 'truck5' | 'truck7' | 'truck';
+const VEHICLES: Vehicle[] = ['none', 'van', 'truck5', 'truck7', 'truck'];
 
 /**
- * Rows of stacks along the body, from its inner length (truck trailer 13.6 m, van 3 m) and the
+ * Rows of stacks along the body, from its typical inner length (van 3 m, 5-tonne truck 6.2 m,
+ * 7-tonne truck 7.5 m, trailer 13.6 m) and the
  * pallet side that lies along it: a stack seen by its short face has the 1.2 m side along the
  * body, a stack seen from the long side has the 0.8 m side along it.
  */
 export const VEHICLE_ROWS: Record<Exclude<Vehicle, 'none'>, { face: number; side: number }> = {
-  truck: { face: 11, side: 17 },
   van: { face: 2, side: 3 },
+  truck5: { face: 5, side: 7 },
+  truck7: { face: 6, side: 9 },
+  truck: { face: 11, side: 17 },
 };
 
 /** Pallets of the visible row: stacks with a box, split by the face turned to the camera. */
@@ -52,6 +56,17 @@ function Icon({ kind }: { kind: Vehicle }) {
       </svg>
     );
   }
+  if (kind === 'truck5' || kind === 'truck7') {
+    const len = kind === 'truck5' ? 12 : 15;
+    return (
+      <svg {...common}>
+        <rect x={20 - len} y="5" width={len} height="12" rx="1" />
+        <path d="M20 9h5l4 4v4h-9z" />
+        <circle cx={25 - len} cy="19" r="2.2" />
+        <circle cx="25" cy="19" r="2.2" />
+      </svg>
+    );
+  }
   if (kind === 'van') {
     return (
       <svg {...common}>
@@ -87,7 +102,9 @@ export function VehicleEstimate({ photos, unitPrice, currency }: Props) {
     setVehicle(v);
     if (v !== 'none') setRows(VEHICLE_ROWS[v]);
   };
-  const labels: Record<Vehicle, string> = { none: t.vehicleNone, truck: t.vehicleTruck, van: t.vehicleVan };
+  const labels: Record<Vehicle, string> = {
+    none: t.vehicleNone, van: t.vehicleVan, truck5: t.vehicleTruck5, truck7: t.vehicleTruck7, truck: t.vehicleTruck,
+  };
   const setRow = (key: 'face' | 'side', value: string) => {
     const n = Math.max(1, Math.min(40, Math.round(Number(value) || 1)));
     setRows((r) => ({ ...r, [key]: n }));
@@ -102,8 +119,8 @@ export function VehicleEstimate({ photos, unitPrice, currency }: Props) {
       <h3 id="vehicle-heading" className="text-sm font-semibold text-slate-800">
         {t.vehicleTitle}
       </h3>
-      <div role="radiogroup" aria-labelledby="vehicle-heading" className="mt-3 grid grid-cols-3 gap-2">
-        {(['none', 'truck', 'van'] as Vehicle[]).map((v) => (
+      <div role="radiogroup" aria-labelledby="vehicle-heading" className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">
+        {VEHICLES.map((v) => (
           <button
             key={v}
             type="button"

@@ -168,3 +168,6 @@ Log of technical and tooling decisions. Newest at the bottom.
 ## 28. Stacks cut off by the photo
 - On the site the trader's snowy yard photo now gives 20, 20, 11 for a true 20, 20, 12. The trader pointed out the missing pallet: the base pallet of the right stack lies below the frame. It cannot be counted, and adding one automatically would be wrong for truck loads, which start with a pair.
 - The interface now marks a stack whose box reaches the bottom edge of the photo and asks the user to check the number. Written with Claude Code; checked in the running app on that photo.
+
+## 29. More vehicle sizes
+- The trader also loads 5-tonne and 7-tonne trucks (older Mercedes medium trucks), so the vehicle choice now has five options: no vehicle, van, 5 tonnes, 7 tonnes, 20-tonne trailer. Default rows in depth for the two new ones (5 and 7; 6 and 9) are computed from assumed body lengths of 6.2 m and 7.5 m. These lengths are my assumption, not measured on his trucks; the numbers stay editable and need his confirmation.
