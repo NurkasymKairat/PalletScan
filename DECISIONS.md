@@ -119,3 +119,9 @@ Log of technical and tooling decisions. Newest at the bottom.
 - Russian is the default. The browser remembers the selection. The client preserves server notes and explanations as received.
 - I also used OpenAI Codex to add a Playwright scenario and a CI job that exercise FastAPI mock stacks and deterministic re-pricing with a generated PNG.
 - I used OpenAI Codex to implement and test offline baseline grouping. We compare saved photo totals with annotated front-row counts. Mixed orientations are a separate group because the baseline has no per-stack assignment. Test fixtures are synthetic and provide no model accuracy evidence.
+
+## 19. Stacks the camera cannot see
+- A new photo from the trader (a small truck loaded to the roof, known counts 23, 23 and 15-16) was counted as 35 for a true 61-62: one stack of 23 stands behind another and only its top four layers are visible, so it was not found at all; the front stack seen from the long side lost one layer (13 for 15-16); the visible back stack was off by one (22).
+- A hidden stack cannot be counted from the picture, so the UI got an "add a stack manually" button: the new stack starts at the biggest count of the photo and is priced through the existing `/api/reprice`. The trader knows such stacks from loading; the model does not guess them.
+- Two more photos with trader counts arrived (one new: 20 + 20, counted exactly; one already used, with the half stack corrected from "about 10" to 12, counted 10). These go to the held-out list, not to training.
+

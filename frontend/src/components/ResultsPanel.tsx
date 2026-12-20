@@ -32,6 +32,8 @@ const NO_STACK_EDIT: StackEditProps = {
   originalStacks: new Map(),
   onStackCountChange: () => {},
   onStackReset: () => {},
+  onStackAdd: () => {},
+  onStackRemove: () => {},
 };
 
 /** "4 stacks · 2 counted, 1 estimated, 1 set by you". */

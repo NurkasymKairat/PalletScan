@@ -10,6 +10,9 @@ export interface StackEditProps {
   originalStacks: ReadonlyMap<number, Stack>;
   onStackCountChange: (photoIndex: number, stackId: number, count: number) => void;
   onStackReset: (photoIndex: number, stackId: number) => void;
+  /** Add a stack the model did not find; remove one added this way. */
+  onStackAdd: (photoIndex: number) => void;
+  onStackRemove: (photoIndex: number, stackId: number) => void;
 }
 
 interface StackPhotoViewProps extends StackEditProps {
@@ -29,6 +32,8 @@ export function StackPhotoView({
   originalStacks,
   onStackCountChange,
   onStackReset,
+  onStackAdd,
+  onStackRemove,
 }: StackPhotoViewProps) {
   const { t } = useT();
   const [activeStackId, setActiveStackId] = useState<number | null>(null);
@@ -78,6 +83,8 @@ export function StackPhotoView({
         onActiveStackChange={setActiveStackId}
         onCountChange={(stackId, count) => onStackCountChange(photo.index, stackId, count)}
         onReset={(stackId) => onStackReset(photo.index, stackId)}
+        onAdd={() => onStackAdd(photo.index)}
+        onRemove={(stackId) => onStackRemove(photo.index, stackId)}
       />
     </div>
   );

@@ -319,6 +319,34 @@ describe('stack_block mode', () => {
     expect(screen.getByTestId('estimated-note')).toBeInTheDocument();
   });
 
+  it('a stack the model did not find can be added by hand, re-priced and removed again', async () => {
+    const response = stackResponse([rowPhoto()]);
+    const before = response.photos![0].stacks!;
+    const newId = Math.max(...before.map((s) => s.id)) + 1;
+    const biggest = Math.max(...before.filter((s) => !s.unassigned).map((s) => s.count));
+    const { fetchMock, user } = await analyzeWith([jpeg('row.jpg')], response);
+    fetchMock.mockResolvedValue(json(repriced({ 0: 45 + biggest })));
+
+    await user.click(screen.getByTestId('stack-add'));
+    const row = screen.getByTestId(`stack-row-${newId}`);
+    expect(row).toHaveTextContent(`– ${biggest} (added by you)`);
+    expect(screen.queryByTestId(`stack-box-${newId}`)).not.toBeInTheDocument();
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const sent = sentBody(fetchMock, 1).photos[0].stacks!;
+    expect(sent).toHaveLength(before.length + 1);
+    expect(sent.find((s) => s.id === newId)).toMatchObject({ count: biggest, method: 'manual', block_ids: [] });
+    await waitFor(() => expect(screen.getByTestId('hero-total')).toHaveTextContent(String(45 + biggest)));
+
+    // Only added stacks can be removed.
+    expect(screen.queryByTestId('stack-remove-3')).not.toBeInTheDocument();
+    fetchMock.mockResolvedValue(json(repriced({ 0: 45 })));
+    await user.click(screen.getByTestId(`stack-remove-${newId}`));
+    expect(screen.queryByTestId(`stack-row-${newId}`)).not.toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(sentBody(fetchMock, 2).photos[0].stacks).toHaveLength(before.length);
+  });
+
   it('stepper clicks are combined into one request; the stepper and input are keyboard accessible', async () => {
     const { fetchMock, user } = await analyzeWith([jpeg('row.jpg')], stackResponse([rowPhoto()]));
     fetchMock.mockResolvedValue(json(repriced({ 0: 48 })));

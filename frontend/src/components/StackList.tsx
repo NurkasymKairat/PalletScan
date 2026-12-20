@@ -23,6 +23,10 @@ interface StackListProps {
   onActiveStackChange: (id: number | null) => void;
   onCountChange: (stackId: number, count: number) => void;
   onReset: (stackId: number) => void;
+  /** Add a stack the model did not find (hidden behind another one, cut off by the frame). */
+  onAdd: () => void;
+  /** Remove a stack added with `onAdd`. */
+  onRemove: (stackId: number) => void;
 }
 
 export const stackInputId = (stackId: number) => `stack-count-${stackId}`;
@@ -36,13 +40,31 @@ export function StackList({
   onActiveStackChange,
   onCountChange,
   onReset,
+  onAdd,
+  onRemove,
 }: StackListProps) {
   const { t } = useT();
+  const addButton = (
+    <div>
+      <button
+        type="button"
+        data-testid="stack-add"
+        onClick={onAdd}
+        className="h-9 rounded-lg border border-dashed border-slate-400 px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+      >
+        + {t.addStack}
+      </button>
+      <p className="mt-1 text-xs text-slate-500">{t.addStackHint}</p>
+    </div>
+  );
   if (stacks.length === 0) {
     return (
-      <p className="text-xs text-slate-500" data-testid="stack-list-empty">
-        {t.noStacks}
-      </p>
+      <div className="space-y-2">
+        <p className="text-xs text-slate-500" data-testid="stack-list-empty">
+          {t.noStacks}
+        </p>
+        {addButton}
+      </div>
     );
   }
   return (
@@ -60,9 +82,11 @@ export function StackList({
             onActiveChange={onActiveStackChange}
             onCountChange={onCountChange}
             onReset={onReset}
+            onRemove={onRemove}
           />
         ))}
       </ul>
+      {addButton}
       {uncountedBlocks > 0 && (
         <p className="text-xs text-slate-500" data-testid="uncounted-note">
           {t.ignored(uncountedBlocks)}
@@ -80,9 +104,10 @@ interface StackRowProps {
   onActiveChange: (id: number | null) => void;
   onCountChange: (stackId: number, count: number) => void;
   onReset: (stackId: number) => void;
+  onRemove: (stackId: number) => void;
 }
 
-function StackRow({ item, original, isActive, onActiveChange, onCountChange, onReset }: StackRowProps) {
+function StackRow({ item, original, isActive, onActiveChange, onCountChange, onReset, onRemove }: StackRowProps) {
   const { t } = useT();
   const { stack, number } = item;
   const [draft, setDraft] = useState(String(stack.count));
@@ -103,7 +128,9 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
 
   const detail = stack.unassigned
     ? `${stack.block_ids.length} ${t.blockWord(stack.block_ids.length)}${stack.method === 'manual' ? ', ' + t.manual : ''}`
-    : methodText(stack.method, stack.layers, t);
+    : original
+      ? methodText(stack.method, stack.layers, t)
+      : t.addedByYou;
 
   return (
     <li
@@ -201,6 +228,17 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
             className="h-9 rounded-lg px-2 text-xs font-medium text-slate-600 underline-offset-2 hover:bg-slate-100 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             {t.reset}
+          </button>
+        )}
+        {!original && (
+          <button
+            type="button"
+            data-testid={`stack-remove-${stack.id}`}
+            aria-label={`${t.removeStack} ${lower}`}
+            onClick={() => onRemove(stack.id)}
+            className="h-9 rounded-lg px-2 text-xs font-medium text-slate-600 underline-offset-2 hover:bg-slate-100 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            {t.removeStack}
           </button>
         )}
       </div>

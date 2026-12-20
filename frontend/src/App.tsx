@@ -218,12 +218,18 @@ function PalletApp() {
    * Change one stack (optimistically: the stack and its photo's count update at once), then
    * re-price after a short pause so a run of stepper clicks or typed digits is one request.
    */
-  const updateStack = (photoIndex: number, stackId: number, change: (s: Stack) => Stack) => {
+  const updateStack = (photoIndex: number, stackId: number, change: (s: Stack) => Stack) =>
+    updateStacks(photoIndex, (stacks) => stacks.map((s) => (s.id === stackId ? change(s) : s)));
+
+  const updateStacks = (
+    photoIndex: number,
+    change: (stacks: Stack[], all: PhotoResult[]) => Stack[],
+  ) => {
     setAnalysis((a) => {
       if (!a) return a;
       const photos = a.result.photos.map((p) => {
-        if (p.index !== photoIndex || !p.stacks) return p;
-        const stacks = p.stacks.map((s) => (s.id === stackId ? change(s) : s));
+        if (p.index !== photoIndex) return p;
+        const stacks = change(p.stacks ?? [], a.result.photos);
         return { ...p, stacks, count: sumStackCounts(stacks) };
       });
       const next = { ...a, result: { ...a.result, photos } };
@@ -244,6 +250,26 @@ function PalletApp() {
 
   const handleStackCountChange = (photoIndex: number, stackId: number, count: number) =>
     updateStack(photoIndex, stackId, (s) => ({ ...s, count, method: 'manual', estimated: false }));
+
+  /**
+   * Add a stack the model cannot see (e.g. hidden behind another one). It starts at the
+   * biggest count among the photo's stacks (stacks of one load are usually equal), else 20.
+   */
+  const handleStackAdd = (photoIndex: number) =>
+    updateStacks(photoIndex, (stacks, all) => {
+      const id = Math.max(-1, ...all.flatMap((p) => (p.stacks ?? []).map((s) => s.id))) + 1;
+      const count = Math.max(0, ...stacks.filter((s) => !s.unassigned).map((s) => s.count)) || 20;
+      return [
+        ...stacks,
+        { id, box: null, confidence: null, count, method: 'manual', estimated: false, block_ids: [] },
+      ];
+    });
+
+  /** Remove a stack added by the user (stacks found by the model stay; set them to 0 instead). */
+  const handleStackRemove = (photoIndex: number, stackId: number) => {
+    if (analysis?.originalStacks.has(stackId)) return;
+    updateStacks(photoIndex, (stacks) => stacks.filter((s) => s.id !== stackId));
+  };
 
   const handleStackReset = (photoIndex: number, stackId: number) => {
     const original = analysis?.originalStacks.get(stackId);
@@ -399,6 +425,8 @@ function PalletApp() {
                   originalStacks: analysis.originalStacks,
                   onStackCountChange: handleStackCountChange,
                   onStackReset: handleStackReset,
+                  onStackAdd: handleStackAdd,
+                  onStackRemove: handleStackRemove,
                 }}
               />
             )}
