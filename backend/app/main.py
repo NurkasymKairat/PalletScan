@@ -494,14 +494,14 @@ async def analyze(
 @app.post("/api/reprice", response_model=RepriceResponse)
 def reprice(request: RepriceRequest) -> RepriceResponse:
     """Re-price a lot after the user toggled photos or corrected stack counts. Deterministic; no
-    detection, no LLM. A photo with a non-empty `stacks` list counts the sum of its stack counts."""
+    detection, no LLM. A photo with a `stacks` list counts the sum of its stack counts (an empty list is 0)."""
     photos = [
         lot.LotPhoto(index=p.index, detections=[d.to_detection() for d in p.detections],
                      included=p.included,
                      stacks=[StackResult(id=s.id, box=None, confidence=None, count=s.count, method=s.method,
                                          estimated=s.method in stacks.ESTIMATED_METHODS, block_ids=[],
                                          unassigned=s.unassigned)
-                             for s in p.stacks] if p.stacks else None)
+                             for s in p.stacks] if p.stacks is not None else None)
         for p in sorted(request.photos, key=lambda p: p.index)
     ]
     listing = request.listing.to_listing() if request.listing is not None else None

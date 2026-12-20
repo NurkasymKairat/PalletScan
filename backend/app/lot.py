@@ -24,8 +24,9 @@ class LotPhoto:
 
     @property
     def count(self) -> int:
-        """Pallets in this photo: sum of stack counts when the photo has stacks, else detections."""
-        if self.stacks:
+        """Pallets in this photo: sum of stack counts for the stack_block model (0 when it found
+        no stack: lone blocks are not pallets), else the detections."""
+        if self.stacks is not None:
             return sum(s.count for s in self.stacks)
         return len(self.detections)
 
@@ -72,11 +73,11 @@ def included_items(photos: Sequence[LotPhoto]):
     (stack_block model) - a mapping (type, grade) -> count where stack counts are pallets of
     unknown type/grade."""
     inc = included_photos(photos)
-    if not any(p.stacks for p in inc):
+    if not any(p.stacks is not None for p in inc):
         return included_detections(photos)
     counts: Counter = Counter()
     for p in inc:
-        if p.stacks:
+        if p.stacks is not None:
             counts[(UNKNOWN, UNKNOWN)] += p.count
         else:
             counts.update((d.type, d.grade) for d in p.detections)

@@ -231,7 +231,7 @@ class RepricePhoto(BaseModel):
     index: StrictInt = Field(ge=0, lt=MAX_REPRICE_PHOTOS)
     included: StrictBool
     detections: list[RepriceDetection] = Field(max_length=MAX_REPRICE_DETECTIONS)
-    # stack_block: when non-empty, the photo's count is the sum of these stack counts.
+    # stack_block: when given, the photo's count is the sum of these stack counts (empty = 0).
     stacks: list[RepriceStack] | None = Field(default=None, max_length=MAX_STACKS_PER_PHOTO)
 
 

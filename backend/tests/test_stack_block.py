@@ -502,8 +502,8 @@ def test_reprice_photos_without_stacks_count_detections(client):
                                   {"id": 10, "count": 4, "method": "blocks", "unassigned": True, "box": None},
                                   {"id": 11, "count": 25, "method": "pairs", "layers": 13}]}]}
     out = client.post("/api/reprice", json=req).json()
-    assert out["photos"] == [{"index": 0, "count": 2}, {"index": 1, "count": 1}, {"index": 2, "count": 49}]
-    assert out["summary"]["total"] == 52
+    assert out["photos"] == [{"index": 0, "count": 2}, {"index": 1, "count": 0}, {"index": 2, "count": 49}]   # empty stacks: 0
+    assert out["summary"]["total"] == 51
     notes = " ".join(out["pricing"]["notes"])
     assert "ASSUMPTION" in notes and "stack 9 in photo 3 (20)" in notes and "4 block(s) in photo 3" in notes
     assert "Counted from the long side" in notes and "stack 11 in photo 3 (25)" in notes
@@ -702,3 +702,18 @@ def test_missed_bottom_and_top_layers_are_added_as_single_pallets():
     assert (res.count, res.layers) == (20, 11)
     cut = (100, 180, 600, 1000)               # the photo ends at the box: bottom unknown, not added
     assert stacks.count_photo([cut], blocks, (1200, 1000))[0].count == 18
+
+
+def test_lone_blocks_without_a_stack_are_not_pallets():
+    """A photo with no pallets where the model reports a stray block must count 0, not 1."""
+    from app import lot
+    from app.schemas import Box, Detection
+
+    stray = Detection(id=1, box=Box(x1=10, y1=10, x2=40, y2=30), type="unknown", grade="unknown",
+                      confidence=0.4)
+    photo = lot.LotPhoto(index=0, detections=[stray], stacks=[])
+    assert photo.count == 0
+    assert lot.included_count([photo]) == 0
+    assert sum(lot.included_items([photo]).values()) == 0
+    # The classic per-pallet detector (no stacks at all) still counts its detections.
+    assert lot.LotPhoto(index=0, detections=[stray]).count == 1
