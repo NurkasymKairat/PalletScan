@@ -65,6 +65,10 @@ Open http://localhost:5173, upload one or more side-view photos of the lot (JPEG
 
 In development the app calls same-origin `/api/...` and the Vite dev server proxies it to `http://localhost:8000` (change with `VITE_PROXY_TARGET`), so CORS is not involved. If `VITE_API_URL` is set (see `frontend/.env.example`), and in production builds (default `http://localhost:8000`), the browser calls the backend directly and the backend's `CORS_ORIGINS` must include the frontend's origin.
 
+## Deployment
+
+Docker files for the backend and the frontend, a compose file with resource limits and the steps for a server are in [`deploy/`](deploy/README.md).
+
 ## Zero-shot baseline
 
 A vision LLM with no training, scored by the same evaluation code as the YOLO model. `ml/baseline/zero_shot.py` downscales each test photo (longest side 2048 px), asks OpenAI for normalized boxes with a strict JSON schema, maps them back to pixels of the EXIF-oriented original, and writes the predictions format of `ml/eval/eval_detection.py`. Answers are cached per photo in `ml/baseline/.cache/` (key: photo hash + model + prompt + schema), so re-running after a crash or with a larger `--limit` only pays for new photos. A failed photo is skipped and listed under `failed`. Token usage is printed; pass `--price-in/--price-out` (USD per 1M tokens) for a cost estimate.

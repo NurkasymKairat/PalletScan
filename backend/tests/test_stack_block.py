@@ -632,3 +632,24 @@ def test_height_estimate_is_capped_for_a_narrow_far_box():
     out = count_photo([STACK, thin], face20(), IMG)
     assert height_ratio(thin, STACK) > 4
     assert (out[1].method, out[1].count) == ("height", 30)
+
+
+def test_huge_photo_is_shrunk_for_the_model_and_boxes_scaled_back(monkeypatch, tmp_path):
+    seen = []
+
+    class Model(NamedFakeYOLO):
+        def predict(self, image, conf, verbose, **kwargs):
+            seen.append(image.size)
+            return [self.result]
+
+    # the model answers in the coordinates of the shrunk picture (4096 x 2048)
+    result = fake_result([[0, 0, 4096, 2048], [1000, 500, 1100, 560]], [0.9, 0.8], [0, 1], names=SB)
+    _use_fake_weights(monkeypatch, tmp_path, lambda p: Model(result, SB))
+    raw = detector.detect_raw(Image.new("RGB", (8192, 4096)))
+    assert seen == [(4096, 2048)]
+    box = raw.stacks[0][0]
+    assert (box.x1, box.y1, box.x2, box.y2) == (0, 0, 8192, 4096)
+    block = raw.detections[0].box
+    assert (block.x1, block.y1, block.x2, block.y2) == (2000, 1000, 2200, 1120)
+    detector.detect_raw(Image.new("RGB", (4096, 3000)))   # at the limit: passed as is
+    assert seen[-1] == (4096, 3000)

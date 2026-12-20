@@ -35,6 +35,9 @@ _state: dict[str, Any] = {"resolved": False, "model": None, "version": "mock",
                           "mode": "classified", "class_names": None, "imgsz": None}
 
 
+MAX_PREDICT_SIDE = 4096  # longer side of the picture handed to the model
+
+
 @dataclass
 class RawDetections:
     """Detector output for one photo. `stacks` (box, confidence) only in stack_block mode."""
@@ -325,8 +328,11 @@ def order_stack_block(blocks: list[Detection], stack_list: list[tuple[Box, float
     return [blocks[j].model_copy(update={"id": i}) for i, j in enumerate(order, start=1)], stack_list
 
 
-def parse_yolo_raw(result: Any, width: int, height: int, conf: float = 0.0) -> RawDetections:
-    """One Ultralytics `Results` object -> detections (+ stacks for a stack_block model)."""
+def parse_yolo_raw(result: Any, width: int, height: int, conf: float = 0.0,
+                   scale: float = 1.0) -> RawDetections:
+    """One Ultralytics `Results` object -> detections (+ stacks for a stack_block model).
+
+    `scale` multiplies the model's coordinates (the photo was shrunk before predict)."""
     boxes = getattr(result, "boxes", None)
     if boxes is None:
         return RawDetections()
@@ -342,6 +348,8 @@ def parse_yolo_raw(result: Any, width: int, height: int, conf: float = 0.0) -> R
         c = float(c)
         if c < conf:
             continue
+        if scale != 1.0:
+            coords = [float(v) * scale for v in coords]
         c = round(min(1.0, max(0.0, c)), 4)
         if sb is not None and int(k) == sb[0]:
             box = _clip_box(coords, width, height)
@@ -503,6 +511,14 @@ def detect_raw(image: Image.Image) -> RawDetections:
         kwargs["max_det"] = 1000  # 4 stacks x 25 blocks is already 100 boxes
     # Ultralytics predictors keep per-call state and are not thread-safe; FastAPI runs
     # requests in a thread pool, so concurrent uploads must not share predict().
+    w, h = image.size
+    scale = 1.0
+    if max(w, h) > MAX_PREDICT_SIDE:
+        # The model works at `imgsz` anyway; shrinking a 48 MP photo first saves several
+        # hundred MB of temporary arrays. Boxes are scaled back to the original size.
+        scale = max(w, h) / MAX_PREDICT_SIDE
+        image = image.resize((max(1, round(w / scale)), max(1, round(h / scale))),
+                             Image.Resampling.BILINEAR)
     with _predict_lock:
         # Class-agnostic NMS: one pallet predicted as two classes (e.g. grade 1 and grade 2)
         # must stay one box, otherwise it is counted twice. NMS compares IoU, so a small block
@@ -510,8 +526,7 @@ def detect_raw(image: Image.Image) -> RawDetections:
         results = model.predict(image, conf=conf, agnostic_nms=True, verbose=False, **kwargs)
     if not results:
         return RawDetections(stacks=[] if _state["mode"] == "stack_block" else None)
-    w, h = image.size
-    return parse_yolo_raw(results[0], w, h, conf)
+    return parse_yolo_raw(results[0], w, h, conf, scale)
 
 
 def detect(image: Image.Image) -> list[Detection]:

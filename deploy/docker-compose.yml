@@ -1,0 +1,42 @@
+# PalletScan on a shared server. Nothing is published on the host: the server's reverse
+# proxy reaches the frontend through the external network PROXY_NETWORK.
+# Usage: copy .env.example to .env, put the weights into ./models, then
+#   docker compose pull && docker compose up -d
+services:
+  backend:
+    image: ${BACKEND_IMAGE:-ghcr.io/nurkasymkairat/palletscan-backend:latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PALLET_MODEL_PATH: models/pallet.pt
+      OMP_NUM_THREADS: "1"
+    volumes:
+      - ./models:/app/models:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Limits agreed for the shared server: the other project gets the CPU first and
+    # this container is the first to be stopped when memory runs out.
+    cpus: 1.0
+    cpu_shares: 256
+    mem_limit: 1500m
+    memswap_limit: 1500m
+    oom_score_adj: 500
+    networks: [internal]
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-ghcr.io/nurkasymkairat/palletscan-frontend:latest}
+    restart: unless-stopped
+    depends_on: [backend]
+    cpus: 0.25
+    cpu_shares: 256
+    mem_limit: 128m
+    networks: [internal, proxy]
+
+networks:
+  internal:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-caddy}
