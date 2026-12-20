@@ -78,6 +78,24 @@ def stack_class(s, side_class):
     return 2 if side_class and s["orientation"] == "side" else 0
 
 
+def apply_keep_cut(meta, min_edge_blocks):
+    """Third run: a front-row stack that is cut by the frame (< 30% of its projected box in frame) is still
+    labelled when its visible edge column has >= min_edge_blocks blocks (same rule as render_scenes.py
+    KEEP_CUT_EDGE_BLOCKS; re-applied here for renders made before the rule). Returns the number changed."""
+    if not min_edge_blocks:
+        return 0
+    n = 0
+    for s in meta["stacks"]:
+        if (not s.get("keep", True) and s.get("role", "front") != "behind" and s["pix_vis"] >= 0.12
+                and len(s["edge_blocks"]) >= min_edge_blocks):
+            s["keep"] = True
+            s["keep_cut"] = True
+            n += 1
+    if n:
+        meta["total_front_row"] = sum(s["n_pallets"] for s in meta["stacks"] if s.get("keep", True))
+    return n
+
+
 def label_boxes(meta, blocks_mode, side_class):
     """[(cls, x0, y0, x1, y1)] for one image."""
     out = []
@@ -139,11 +157,14 @@ def main():
     ap.add_argument("--sheet", default="")
     ap.add_argument("--sheet-n", type=int, default=24)
     ap.add_argument("--zip", default="")
+    ap.add_argument("--keep-cut", type=int, default=0,
+                    help="also label front-row stacks cut by the frame when >= N edge blocks are visible "
+                         "(third run: 4; 0 = off, as in the second run)")
     args = ap.parse_args()
     metas = sorted(f for d in args.render_dirs for f in glob.glob(os.path.join(d, "meta", "*.json")))
     rows, sheet_items = [], []
     os.makedirs(os.path.join(args.out, "meta"), exist_ok=True)
-    n_stacks = n_blocks = 0
+    n_stacks = n_blocks = n_cut = 0
     for f in metas:
         meta = json.load(open(f))
         name = meta["name"]
@@ -156,6 +177,7 @@ def main():
         rng = random.Random(f"{args.seed}-{name}")
         im = Image.open(raw).convert("RGB")
         W, H = im.size
+        n_cut += apply_keep_cut(meta, args.keep_cut)
         boxes = label_boxes(meta, args.blocks, args.side_class)
         n_stacks += sum(1 for b in boxes if b[0] != 1)
         n_blocks += sum(1 for b in boxes if b[0] == 1)
@@ -192,7 +214,8 @@ def main():
                 for sub in ("images", "labels"):
                     for p in sorted(glob.glob(os.path.join(args.out, split, sub, "*"))):
                         z.write(p, f"{split}/{sub}/{os.path.basename(p)}")
-    print(f"{len(rows)} images, {n_stacks} stack boxes, {n_blocks} block boxes -> {args.out}")
+    print(f"{len(rows)} images, {n_stacks} stack boxes, {n_blocks} block boxes -> {args.out}"
+          + (f" ({n_cut} cut stacks labelled by --keep-cut)" if n_cut else ""))
 
 
 if __name__ == "__main__":

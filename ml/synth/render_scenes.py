@@ -437,24 +437,46 @@ def _rows_from_parts(objs):
     return info
 
 
-def build_v2_library(rng, n=14, snow=False, p_generic=0.7):
-    """Build n pallets with assets/pallet_v2.py (low detail) and bake them to plain meshes that keep the
-    per-object colour/alpha (wear) and the mesh attributes the shared wood material reads."""
+def build_v2_library(rng, n=14, snow=False, p_generic=0.7, version="v2"):
+    """Build n pallets with assets/pallet_v2.py (or pallet_v3.py, version='v3') at low detail and bake them to
+    plain meshes that keep the per-object colour/alpha (wear) and the mesh attributes the shared wood
+    material reads. v3: about half the library is 1200x1000 (`generic_1000`), the rest 1200x800 (generic
+    pallets forced to 800 wide by re-seeding, EPAL); wet / two_tone wood, mud, broken boards and rotated
+    blocks at modest rates."""
     if ASSET_DIR not in sys.path:
         sys.path.insert(0, ASSET_DIR)
-    import pallet_v2 as E
+    if version == "v3":
+        import pallet_v3 as E
+    else:
+        import pallet_v2 as E
     lib = []
     for k in range(n):
         ptype = "generic" if rng.random() < p_generic else "epal"
+        variants, vw = ["fresh", "brown", "gray", "black", "mixed"], [3, 4, 2, 0.5, 4]
+        dl = [("missing_board", 0.06), ("missing_block", 0.04), ("chip", 0.4), ("crack", 0.3), ("skew", 0.06)]
+        kw = {}
+        if version == "v3":
+            ptype = "generic_1000" if k % 2 == 0 else ptype
+            variants, vw = variants + ["wet", "two_tone"], vw + [1.2, 1.5]
+            dl += [("broken_board", 0.15), ("rotated_block", 0.08)]
+            if rng.random() < 0.3:
+                kw["pressed_ratio"] = rng.random()
         # real yard wood is mostly light honey/brown; grey and black boards are a minority
-        variant = rng.choices(["fresh", "brown", "gray", "black", "mixed"], weights=[3, 4, 2, 0.5, 4])[0]
+        variant = rng.choices(variants, weights=vw)[0]
         defects = {}
-        for key, pr in (("missing_board", 0.06), ("missing_block", 0.04), ("chip", 0.4), ("crack", 0.3), ("skew", 0.06)):
+        for key, pr in dl:
             if rng.random() < pr:
                 defects[key] = True
-        root = E.build_pallet(variant, defects, rng.randrange(1 << 30), pallet_type=ptype, detail="low")
-        E.set_layers(epal=ptype == "epal" and rng.random() < 0.85, paint=rng.random() < 0.2,
-                     snow=snow and rng.random() < 0.7, dirt=True)
+        seed = rng.randrange(1 << 30)
+        if version == "v3" and ptype == "generic":  # keep the 800 class 800 wide (generic is 800 or 1000)
+            while E.layout(seed, ptype)[0] != 800:
+                seed = rng.randrange(1 << 30)
+        root = E.build_pallet(variant, defects, seed, pallet_type=ptype, detail="low", **kw)
+        layers = dict(epal=ptype == "epal" and rng.random() < 0.85, paint=rng.random() < 0.2,
+                      snow=snow and rng.random() < 0.7, dirt=True)
+        if version == "v3":
+            layers["mud"] = rng.random() < 0.25
+        E.set_layers(**layers)
         W, h = float(root["size_mm"][1]), float(root["size_mm"][2])
         dg = bpy.context.evaluated_depsgraph_get()
         parts, geo = [], []
@@ -469,7 +491,8 @@ def build_v2_library(rng, n=14, snow=False, p_generic=0.7):
             geo.append((ob.name, M, [Vector(c) for c in ob.bound_box],
                         list(ob["size_mm"]) if "size_mm" in ob else None, ob.get("block_id")))
         info = _rows_from_parts(geo)
-        info.update({"W": W, "h": h, "type": ptype, "parts": parts})
+        info.update({"W": W, "h": h, "type": ptype, "parts": parts, "variant": variant,
+                     "defects": sorted(defects)})
         info["bh"] = h - info["top"] - info["cross"] - info["base"]
         lib.append(info)
     palette = {k: E.rgb(v) for k, v in E.PALETTE.items()}
@@ -493,7 +516,8 @@ def add_v2_pallet(pal, M, coll, prefix, rng, palette):
         c = pt["color"]
         if pt["wood"] and pt["tint"]:
             if repaint:
-                base = palette[rng.choices(keys, weights=[4, 4, 2, 0.5])[0]]
+                pw = {"fresh": 4, "brown": 4, "gray": 2, "black": 0.5, "wet": 0.8}
+                base = palette[rng.choices(keys, weights=[pw.get(k, 1) for k in keys])[0]]
                 c = tuple(base[i] * pt["tint"][i] for i in range(3)) + (c[3],)
             c = (c[0] * tone, c[1] * tone, c[2] * tone, min(0.99, c[3] * wear_f))
         ob.color = c
@@ -523,75 +547,149 @@ def nest_shift(lower, upper, rng, sign, margin=8.0):
     return rng.choice(same)
 
 
-def build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True):
+def stack_layout(rng, n, mode=""):
+    """Layers of a stack, bottom to top: 'S' = single pallet, 'P' = nested pair.
+
+    Real stacks (DECISIONS.md entry 17): a yard stack of 20 = S + 9 P + S, a truck stack of 25 = 12 P + S.
+    Third run: per stack a random choice among single+pairs+single, pairs+single on top and pure pairs,
+    restricted by the parity of n (an odd stack cannot be pure pairs). mode 'pairs' = the second run
+    (pure pairs from the ground, odd stacks with a single on top)."""
+    if n <= 1:
+        return "S" * n, "S" * n
+    if mode == "pairs":
+        name = "P" if n % 2 == 0 else "PS"
+    elif n % 2 == 0:
+        name = rng.choices(["SPS", "P"], weights=[0.65, 0.35])[0]
+    else:
+        name = rng.choices(["PS", "SP"], weights=[0.75, 0.25])[0]
+    k = (n - name.count("S")) // 2
+    layers = ("S" if name.startswith("S") else "") + "P" * k + ("S" if name.endswith("S") and name != "S" else "")
+    assert sum(2 if c == "P" else 1 for c in layers) == n, (n, name, layers)
+    return name, layers
+
+
+def build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True, sign=None, untidy=None,
+                   wide=None):
+    """One stack of v2 pallets. Layout per stack_layout(); `untidy` (None = random) shifts/rotates the top
+    1-2 pallets and sometimes lays the last pallet crooked on top (not nested)."""
     lib = ctx["v2_lib"]
-    gen = [p for p in lib if p["type"] == "generic"] or lib
+    size = None
+    if ctx.get("one_size"):  # v3: a stack is made of ONE pallet size (all 1200x800 or all 1200x1000)
+        if wide is None:
+            wide = rng.random() < ctx.get("p_wide", 0.5)
+        size = 1000 if wide else 800
+        lib = [p for p in lib if (p["W"] > 900) == wide] or lib
+    gen = [p for p in lib if p["type"] != "epal"] or lib
     epal = [p for p in lib if p["type"] == "epal"] or lib
     p_gen = rng.choice([0.5, 0.7, 0.85, 1.0]) if front else 0.7
-    sign = rng.choice([-1, 1])
+    sign = sign or rng.choice([-1, 1])
     messy = rng.choice([0.0, 0.0, 0.5, 1.0])
     stack_mat = Matrix.Translation(Vector(origin)) @ Matrix.Rotation(yaw, 4, "Z")
     lean = Vector((rng.gauss(0, 3 + 4 * messy), rng.gauss(0, 3 + 4 * messy)))
+    layout_name, layers = stack_layout(rng, n_pallets, ctx.get("layout_mode", ""))
+    if untidy is None:
+        p_untidy = ctx.get("p_untidy", 0.0)
+        if n_pallets not in (20, 25):
+            p_untidy = min(1.0, p_untidy * 2)
+        untidy = rng.random() < p_untidy
+    crooked = untidy and n_pallets >= 3 and rng.random() < 0.3
+    if crooked and layers.endswith("P"):  # the last pallet comes off its pair and lies crooked on top
+        layers = layers[:-1] + "UC"
+    elif crooked:
+        layers = layers[:-1] + "C"
+    n_untidy = rng.choice([1, 2]) if untidy else 0
     pallets, objects = [], []
     z, p = 0.0, 0
     cur = None
     n_nested = 0
     ymin, ymax = 1e9, -1e9
-    while p < n_pallets:
-        def pick():
-            nonlocal cur
-            if cur is None or rng.random() < 0.6:  # runs of the same make are common
-                cur = rng.choice(gen if rng.random() < p_gen else epal)
-            return cur
+
+    def pick():
+        nonlocal cur
+        if cur is None or rng.random() < 0.6:  # runs of the same make are common
+            cur = rng.choice(gen if rng.random() < p_gen else epal)
+        return cur
+    for li, lay in enumerate(layers):
         lower = pick()
-        pair = [(lower, True, 0.0, z)]
-        top = z + lower["h"]
-        if p + 1 < n_pallets and not (messy and rng.random() < 0.04 * messy):
-            upper = pick()
-            s = nest_shift(lower, upper, rng, sign)
-            if s is None:
-                pair.append((upper, False, rng.uniform(-40, 40), top + 1.0))
+        top_layer = li == len(layers) - 1
+        if lay == "P":
+            pair = [(lower, True, 0.0, z, 0.0)]
+            top = z + lower["h"]
+            if messy and rng.random() < 0.04 * messy:  # upper pallet lying flat, not nested
+                upper = pick()
+                pair.append((upper, rng.random() < 0.5, rng.uniform(-60, 60), top + 1.0, 0.0))
                 top = top + 1.0 + upper["h"]
             else:
-                z0 = z + max(lower["top"] + lower["cross"], lower["h"] - upper["base"] - upper["bh"]) + 3.0
-                pair.append((upper, False, s, z0))
-                top = max(top, z0 + upper["h"])
-                n_nested += 1
-        elif p + 1 == n_pallets and rng.random() < 0.5:
-            pair = [(lower, False, 0.0, z)]  # single top pallet lying face up
-        for pal, flipped, dy, z0 in pair:
+                upper = pick()
+                s = nest_shift(lower, upper, rng, sign)
+                if s is None:
+                    pair.append((upper, False, rng.uniform(-40, 40), top + 1.0, 0.0))
+                    top = top + 1.0 + upper["h"]
+                else:
+                    z0 = z + max(lower["top"] + lower["cross"], lower["h"] - upper["base"] - upper["bh"]) + 3.0
+                    pair.append((upper, False, s, z0, 0.0))
+                    top = max(top, z0 + upper["h"])
+                    n_nested += 1
+        elif lay == "U":  # lower pallet of a pair whose partner lies crooked on top
+            pair = [(lower, True, 0.0, z, 0.0)]
+            top = z + lower["h"]
+        elif lay == "C":  # crooked pallet on top: tilted a few degrees, turned 10-40 degrees
+            tilt = math.radians(rng.uniform(2, 7)) * rng.choice([-1, 1])
+            raise_mm = lower["W"] / 2 * abs(math.sin(tilt)) + 2.0
+            pair = [(lower, rng.random() < 0.5, rng.uniform(-150, 150), z + raise_mm, tilt)]
+            top = z + raise_mm + lower["h"]
+        else:  # single: bottom one face up (mostly), top one either way
+            flipped = rng.random() < (0.2 if li == 0 else 0.5)
+            pair = [(lower, flipped, rng.uniform(-30, 30) + (sign * rng.uniform(0, 90) if li else 0.0), z, 0.0)]
+            top = z + lower["h"]
+        for pal, flipped, dy, z0, tilt in pair:
             jx = rng.gauss(0, 8 + 25 * messy) + lean.x * p
             jy = rng.gauss(0, 8 + 25 * messy) + lean.y * p
             rot = math.radians(rng.gauss(0, 0.6 + 2.0 * messy))
+            if p >= n_pallets - n_untidy:  # untidy top: shifted a few cm and turned a few degrees
+                jx += rng.choice([-1, 1]) * rng.uniform(20, 110)
+                jy += rng.choice([-1, 1]) * rng.uniform(10, 70)
+                rot += math.radians(rng.choice([-1, 1]) * rng.uniform(1.5, 7))
+            if tilt:
+                rot += math.radians(rng.choice([-1, 1]) * rng.uniform(10, 40))
             local = Matrix.Translation(Vector((jx, jy + dy, z0)) * MM) @ Matrix.Rotation(rot, 4, "Z")
+            if tilt:
+                local = local @ Matrix.Rotation(tilt, 4, "X")
             if flipped:
                 local = local @ Matrix.Translation(Vector((0, 0, pal["h"])) * MM) @ Matrix.Diagonal((1, 1, -1, 1))
             objs, blocks = add_v2_pallet(pal, stack_mat @ local, coll, f"s{stack_id}p{p}_", rng, ctx["v2_palette"])
             objects += objs
-            pallets.append({"index": p, "flipped": flipped, "blocks": blocks, "style": pal["type"]})
-            ymin = min(ymin, jy + dy - pal["W"] / 2)
-            ymax = max(ymax, jy + dy + pal["W"] / 2)
+            pallets.append({"index": p, "flipped": flipped, "blocks": blocks, "style": pal["type"], "layer": li,
+                            "variant": pal.get("variant"), "defects": pal.get("defects", [])})
+            ext = pal["W"] / 2 + (250 if tilt else 0)
+            ymin = min(ymin, jy + dy - ext)
+            ymax = max(ymax, jy + dy + ext)
             p += 1
         z = top
-        if ctx["snow"] and rng.random() < (0.6 if p >= n_pallets else 0.08):
+        last = p >= n_pallets
+        if ctx["snow"] and rng.random() < (0.6 if last else 0.08):
             w = rng.uniform(0.3, 0.9) * 800
             y0 = rng.uniform(-400, 400 - w)
-            th = rng.uniform(15, 60) if p >= n_pallets else rng.uniform(4, 15)
+            th = rng.uniform(15, 60) if last else rng.uniform(4, 15)
             objects.append(add_box(f"snow{stack_id}_{p}", rng.uniform(-620, -300), rng.uniform(300, 620), y0, y0 + w,
                                    z, z + th, ctx["snow_mat"], stack_mat, coll))
+    assert p == n_pallets, (p, n_pallets, layers)
     corners = [stack_mat @ (Vector((x, y, zz)) * MM) for x in (-600, 600) for y in (ymin, ymax) for zz in (0, z)]
     return {
-        "stack_id": stack_id, "n_pallets": n_pallets, "single_top": n_pallets % 2 == 1,
+        "stack_id": stack_id, "n_pallets": n_pallets, "single_top": layers[-1] in "SC",
+        "layout": layout_name, "layers": layers, "untidy": bool(untidy), "crooked": bool(crooked),
+        "pallet_size": size, "variants": sorted({q.get("variant", "") for q in pallets}),
+        "defects": sorted({d for q in pallets for d in q.get("defects", [])}),
         "origin": list(origin), "yaw": yaw, "height_mm": z, "shift_mm": 0.0, "n_nested_pairs": n_nested,
-        "pallets": pallets, "messy": messy, "p_crude": p_gen, "corners": corners,
+        "pallets": pallets, "messy": messy, "p_crude": p_gen, "corners": corners, "role": "front",
         "footprint": (stack_mat @ Matrix.Translation(Vector((-0.6, -0.4, 0))), 1200, ymax - ymin, z),
         "objects": objects, "styles": sorted({q["style"] for q in pallets}),
     }
 
 
-def make_stack(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True):
+def make_stack(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True, **kw):
     if ctx.get("v2_lib"):
-        return build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front)
+        return build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front, **kw)
     return build_stack(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front)
 
 
@@ -785,6 +883,9 @@ def stack_pixel_visibility(scene, cam, depsgraph, box, names, nx=18, ny=26):
     return hits / tot, (max(x0, min(xs) - gx), max(y0, min(ys) - gy), min(x1, max(xs) + gx), min(y1, max(ys) + gy))
 
 
+KEEP_CUT_EDGE_BLOCKS = 4  # same rule as postprocess.py --keep-cut
+
+
 def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
     depsgraph = bpy.context.evaluated_depsgraph_get()
     W = scene.render.resolution_x
@@ -847,6 +948,17 @@ def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
         # a stack is labelled when it is visible enough: >= 12% of its box pixels hit it and either it
         # shows blocks or it is small/far (then it gets a box without blocks, as in the labelling rules)
         keep = pix_vis >= 0.12 and in_frame >= 0.3 and (n_vis_blocks >= 2 or (y1 - y0) < 0.25 * H)
+        # share of the stack's projected height covered by its visible edge column
+        eb = [blocks[k]["box"] for k in best[2]]
+        edge_vis = (max(b[3] for b in eb) - min(b[1] for b in eb)) / max(1.0, y1 - y0) if eb else 0.0
+        if not keep and pix_vis >= 0.12 and len(eb) >= KEEP_CUT_EDGE_BLOCKS and st.get("role") != "behind":
+            # stack cut by the frame (close shots, ultra-wide in trucks): its visible edge column is labelled
+            # anyway, otherwise the detector learns to ignore clearly visible blocks
+            keep = True
+        if st.get("role") == "behind":
+            # a stack standing behind another one (truck interiors): labelled only when more than half of
+            # its edge is visible; a mostly hidden stack gets no label at all (it cannot be counted)
+            keep = keep and edge_vis > 0.5 and len(eb) >= 3
         sbox = [round(v, 1) for v in (vbox if vbox else (cx0, cy0, cx1, cy1))]
         out.append({
             "stack_id": st["stack_id"], "n_pallets": st["n_pallets"], "single_top": st["single_top"],
@@ -856,7 +968,10 @@ def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
             "edge": list(best[1]), "edge_blocks": best[2], "blocks": blocks,
             "n_visible_blocks": n_vis_blocks, "n_visible_edge_blocks": len(best[2]),
             "styles": st["styles"], "messy": st["messy"], "height_mm": round(st["height_mm"]),
-            "n_nested_pairs": st.get("n_nested_pairs"),
+            "n_nested_pairs": st.get("n_nested_pairs"), "edge_vis": round(edge_vis, 3),
+            "role": st.get("role", "front"), "layout": st.get("layout"), "layers": st.get("layers"),
+            "untidy": st.get("untidy"), "crooked": st.get("crooked"), "pallet_size": st.get("pallet_size"),
+            "variants": st.get("variants"), "defects": st.get("defects"),
         })
     return out
 
@@ -901,7 +1016,7 @@ def setup_world(rng, scene, p_sun=0.55):
 def add_ground(rng, scene, coll, kind):
     me = bpy.data.meshes.new("ground")
     bm = bmesh.new()
-    bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=60)
+    bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=150)
     bm.to_mesh(me)
     bm.free()
     ob = bpy.data.objects.new("ground", me)
@@ -911,6 +1026,9 @@ def add_ground(rng, scene, coll, kind):
     elif kind == "asphalt":
         g = rng.uniform(0.08, 0.2)
         m = simple_material("g", (g, g, g * 1.05), 0.9, noise_scale=rng.uniform(5, 40), noise_amt=0.4)
+    elif kind == "grass":  # trampled grass / weeds with bare patches
+        m = simple_material("g", (rng.uniform(0.12, 0.25), rng.uniform(0.2, 0.32), rng.uniform(0.06, 0.12)), 0.95,
+                            noise_scale=rng.uniform(3, 25), noise_amt=0.6)
     elif kind == "sand":
         m = simple_material("g", (0.6, 0.5, 0.38), 0.95, noise_scale=rng.uniform(2, 20), noise_amt=0.3)
     else:
@@ -942,13 +1060,100 @@ def add_backdrop(rng, coll, cam_pos, target, bg_imgs):
     ob.data.materials.append(simple_material("bdm", (1, 1, 1), img=rng.choice(bg_imgs), img_scale=rng.uniform(0.4, 1.0)))
 
 
-def add_truck(rng, coll, origin, yaw, width=2.45, height=2.6, depth=7.0):
-    """Box-truck body: floor at ~1.1 m, dark interior, open towards -y (local)."""
+def add_proc_background(rng, coll, cam_pos, target):
+    """Cluttered background from simple geometry (no photos): tree lines, sheds/warehouses, fences,
+    containers and parked vehicles 6-35 m behind the scene."""
+    d = target - cam_pos
+    d.z = 0
+    d.normalize()
+    side = Vector((-d.y, d.x, 0))
+    yaw = math.atan2(d.y, d.x) - math.pi / 2
+    greens = [(0.05, 0.12, 0.04), (0.08, 0.15, 0.06), (0.12, 0.13, 0.08), (0.2, 0.17, 0.1), (0.1, 0.09, 0.07)]
+    walls = [(0.6, 0.6, 0.58), (0.75, 0.72, 0.65), (0.45, 0.25, 0.18), (0.3, 0.35, 0.4), (0.55, 0.5, 0.42),
+             (0.15, 0.3, 0.5), (0.7, 0.7, 0.72)]
+    n = 0
+    # tree line: trees made of clumps of smooth blobs on a trunk
+    tree_mats = [simple_material("tree", rng.choice(greens), 0.95, noise_scale=rng.uniform(4, 12), noise_amt=0.7)
+                 for _ in range(3)]
+    trunk_mat = simple_material("trunk", (0.12, 0.09, 0.07), 0.9)
+    for k in range(rng.randint(0, 12)):
+        p = target + d * rng.uniform(12, 35) + side * rng.uniform(-25, 25)
+        r = rng.uniform(1.0, 2.8)
+        zc = rng.uniform(r * 1.0, r * 2.0)
+        add_box("trunk", -100, 100, -100, 100, 0, zc * 1000, trunk_mat, Matrix.Translation(Vector((p.x, p.y, 0))), coll)
+        for j in range(rng.randint(3, 6)):
+            me = bpy.data.meshes.new("tree")
+            bm = bmesh.new()
+            bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1.0)
+            for v in bm.verts:
+                v.co *= rng.uniform(0.9, 1.1)
+            bm.to_mesh(me)
+            bm.free()
+            for f in me.polygons:
+                f.use_smooth = True
+            ob = bpy.data.objects.new("tree", me)
+            coll.objects.link(ob)
+            rr = r * rng.uniform(0.5, 0.8)
+            ob.location = (p.x + rng.uniform(-r, r) * 0.6, p.y + rng.uniform(-r, r) * 0.6, zc + rng.uniform(-0.3, 0.8) * r)
+            ob.scale = (rr, rr * rng.uniform(0.8, 1.2), rr * rng.uniform(0.9, 1.3))
+            ob.data.materials.append(rng.choice(tree_mats))
+        n += 1
+    # buildings / sheds / containers
+    for k in range(rng.randint(0, 4)):
+        p = target + d * rng.uniform(7, 30) + side * rng.uniform(-18, 18)
+        w, dp, h = rng.uniform(3, 20), rng.uniform(2.5, 10), rng.uniform(2.4, 8)
+        if rng.random() < 0.35:  # shipping container
+            w, dp, h = rng.choice([6.06, 12.2]), 2.44, 2.6
+        M = Matrix.Translation(Vector((p.x, p.y, 0))) @ Matrix.Rotation(yaw + rng.choice([0, 0, math.pi / 2]) +
+                                                                        rng.gauss(0, 0.2), 4, "Z")
+        m = simple_material("bld", rng.choice(walls), rng.uniform(0.5, 0.9), noise_scale=rng.uniform(2, 30),
+                            noise_amt=rng.uniform(0.1, 0.4))
+        add_box("bld", -w / 2 * 1000, w / 2 * 1000, -dp / 2 * 1000, dp / 2 * 1000, 0, h * 1000, m, M, coll)
+        if rng.random() < 0.5:  # door / window band
+            dm = simple_material("dw", (0.05, 0.05, 0.06), 0.4)
+            add_box("dw", -w / 4 * 1000, w / 6 * 1000, -dp / 2 * 1000 - 30, -dp / 2 * 1000 - 5,
+                    rng.uniform(0, 0.6) * 1000, rng.uniform(1.8, 2.4) * 1000, dm, M, coll)
+        n += 1
+    # fence: posts + panels
+    if rng.random() < 0.5:
+        p0 = target + d * rng.uniform(5, 15)
+        fm = simple_material("fence", rng.choice([(0.25, 0.25, 0.27), (0.4, 0.3, 0.2), (0.15, 0.35, 0.2),
+                                                  (0.6, 0.6, 0.62)]), 0.6, noise_scale=40, noise_amt=0.3)
+        h = rng.uniform(1.5, 2.5)
+        L = rng.uniform(10, 40)
+        M = Matrix.Translation(Vector((p0.x, p0.y, 0))) @ Matrix.Rotation(yaw + rng.gauss(0, 0.15), 4, "Z")
+        if rng.random() < 0.5:
+            add_box("fence", -L / 2 * 1000, L / 2 * 1000, -20, 0, 0, h * 1000, fm, M, coll)
+        else:
+            for k in range(int(L / 2.5)):
+                x = (-L / 2 + k * 2.5) * 1000
+                add_box("post", x - 40, x + 40, -40, 40, 0, h * 1000, fm, M, coll)
+                add_box("rail", x, x + 2500, -10, 10, h * 1000 * 0.75, h * 1000 * 0.8, fm, M, coll)
+                add_box("rail", x, x + 2500, -10, 10, h * 1000 * 0.25, h * 1000 * 0.3, fm, M, coll)
+        n += 1
+    # parked vehicles (boxes with dark windows)
+    for k in range(rng.choice([0, 0, 1, 2])):
+        p = target + d * rng.uniform(5, 20) + side * rng.uniform(-12, 12)
+        M = Matrix.Translation(Vector((p.x, p.y, 0.3))) @ Matrix.Rotation(rng.uniform(0, 6.3), 4, "Z")
+        cm = simple_material("car", rng.choice(walls + [(0.05, 0.05, 0.05), (0.6, 0.05, 0.05)]), 0.3)
+        L, Wc, Hc = rng.uniform(4, 7), rng.uniform(1.8, 2.3), rng.uniform(1.2, 2.2)
+        add_box("car", -L / 2 * 1000, L / 2 * 1000, -Wc / 2 * 1000, Wc / 2 * 1000, 0, Hc * 1000, cm, M, coll)
+        n += 1
+    return n
+
+
+def add_truck(rng, coll, origin, yaw, width=2.45, height=2.6, depth=7.0, fl=None, van=False):
+    """Box-truck body: floor at ~1.1 m (or `fl`), dark interior, open towards -y (local). van=True: small
+    van body (tarp or light metal box: lighter, often coloured walls)."""
     M = Matrix.Translation(Vector(origin)) @ Matrix.Rotation(yaw, 4, "Z")
     g = rng.uniform(0.05, 0.3)
-    inner = simple_material("truck_in", (g * 1.0, g * 0.8, g * 0.6), 0.9, noise_scale=3, noise_amt=0.3)
+    if van and rng.random() < 0.6:  # tent body: the tarp lets light through, walls take its colour
+        c = rng.choice(TARP_COLOURS)
+        inner = simple_material("truck_in", tuple(min(1, 0.5 * v + 0.08) for v in c), 0.8, noise_scale=4, noise_amt=0.3)
+    else:
+        inner = simple_material("truck_in", (g * 1.0, g * 0.8, g * 0.6), 0.9, noise_scale=3, noise_amt=0.3)
     outer = simple_material("truck_out", (rng.uniform(.4, .8),) * 3, 0.5, noise_scale=2, noise_amt=0.2)
-    fl = rng.uniform(1.0, 1.25)
+    fl = rng.uniform(1.0, 1.25) if fl is None else fl
     t = 0.05
     specs = [
         ((-width / 2 - t, width / 2 + t), (0, depth), (fl - 0.25, fl), outer),  # floor slab
@@ -971,18 +1176,134 @@ def add_truck(rng, coll, origin, yaw, width=2.45, height=2.6, depth=7.0):
     return M, fl
 
 
+SCENE_MIX = {
+    # second run
+    "v2": {"single": 2, "corner": 3, "row": 3, "yard": 3, "truck": 2},
+    # third run: more long-side views, truck/van interiors from the open back, close corner phone shots
+    "v3": {"truck_back": 30, "close": 25, "long": 13, "corner": 8, "row": 9, "yard": 10, "single": 5},
+}
+
+
+def count_v3(rng):
+    """Pallets per stack, 4..25 with peaks at 20 (yard) and 25 (truck)."""
+    r = rng.random()
+    if r < 0.33:
+        return 20
+    if r < 0.5:
+        return 25
+    return rng.randint(4, 25)
+
+
+def count_v2(rng):
+    r = rng.random()
+    if r < 0.45:
+        return 20
+    if r < 0.65:
+        return 25
+    if r < 0.82:
+        return rng.randint(8, 14)
+    return rng.randint(4, 28)
+
+
+def truck_back_scene(rng, ctx, coll):
+    """Inside a truck or small van body seen from its open back: a front row of two stacks side by side
+    (one shows its short face, the other its long face) or one stack, sometimes further stacks behind
+    (mostly hidden: labelled only when more than half of their edge is visible). Van: roof just above
+    the tallest stack (a van loaded to the roof holds about 23)."""
+    van = rng.random() < 0.5
+    tyaw = rng.uniform(-0.08, 0.08)
+    fl = rng.uniform(0.75, 1.05) if van else rng.uniform(1.0, 1.3)
+    full = (lambda: rng.choice([21, 22, 23, 23, 23, 24])) if van else (lambda: rng.choice([25, 25, 25, 24, 23, 22, 20]))
+    n_front = 2 if rng.random() < 0.8 else 1
+    views = ["face", "long"]
+    rng.shuffle(views)
+    views = views[:n_front]
+    # v3 pallets: the whole load is one pallet size (1200x800 or 1200x1000)
+    wide = (rng.random() < ctx.get("p_wide", 0.5)) if ctx.get("one_size") else None
+    ew = 0.2 if wide else 0.0
+    lat = {"face": 1.02 + ew, "long": 1.22}  # width across the truck (face: 800 + nesting shift)
+    dep = {"face": 1.22, "long": 1.02 + ew}
+    c = rng.uniform(0.02, 0.1)
+    need = sum(lat[v] for v in views) + (n_front + 1) * c
+    width = max(need, rng.uniform(2.05, 2.25) if van else rng.uniform(2.35, 2.48))
+    if n_front == 1:
+        width = max(width, lat[views[0]] + 1.1)
+    depth = rng.uniform(3.0, 4.2) if van else rng.uniform(5.0, 7.0)
+    TM = Matrix.Translation(Vector((0, 0, 0))) @ Matrix.Rotation(tyaw, 4, "Z")
+    stacks, front, behind = [], [], []
+    slots = []
+    x = -width / 2 + c
+    order = views if rng.random() < 0.5 else views[::-1]
+    for v in order:
+        slots.append((v, x + lat[v] / 2))
+        x += lat[v] + c
+    if n_front == 1 and rng.random() < 0.5:  # single stack on the right instead of the left
+        v, cx = slots[0]
+        slots = [(v, -cx)]
+    sid = 0
+    y_front_end = 0.0
+    for v, cx in slots:
+        n = full() if rng.random() < 0.55 else rng.randint(6, full())
+        gap = rng.uniform(0.03, 0.5)
+        yc = gap + dep[v] / 2
+        y_front_end = max(y_front_end, gap + dep[v])
+        if v == "long":  # 1200 face looks out of the truck; nesting shift goes inwards
+            yaw, sign, o = tyaw + rng.gauss(0, 0.02), 1, TM @ Vector((cx, gap + 0.4 + ew / 2, fl))
+        else:  # 800 face looks out; nesting shift towards the truck's middle
+            yaw = tyaw + math.pi / 2 + rng.gauss(0, 0.02)
+            sign = 1 if cx > 0 else -1
+            o = TM @ Vector((cx + sign * 0.1, yc, fl))  # footprint centre is 0.1 m off the base pallet
+        st = make_stack(rng, n, o, yaw, ctx, coll, sid, sign=sign, **({"wide": wide} if ctx.get("one_size") else {}))
+        stacks.append(st)
+        front.append(st)
+        sid += 1
+    # further stacks behind the front row (often taller), the trader knows them from loading
+    n_behind = rng.choices([0, 1, 2], weights=[0.3, 0.45, 0.25])[0]
+    free_x = [-width / 2 + c + 0.6 + ew / 2, width / 2 - c - 0.6 - ew / 2]
+    rng.shuffle(free_x)
+    for k in range(n_behind):
+        v = rng.choice(["face", "long"])
+        cx = free_x[k % 2] + rng.uniform(-0.05, 0.05)
+        yb = y_front_end + rng.uniform(0.03, 0.35)
+        sign = 1 if (v == "long" or cx > 0) else -1
+        if v == "long":
+            o, yaw = TM @ Vector((cx, yb + 0.4 + ew / 2, fl)), tyaw
+        else:
+            o, yaw = TM @ Vector((cx + sign * 0.1, yb + 0.61, fl)), tyaw + math.pi / 2
+        st = make_stack(rng, full(), o, yaw + rng.gauss(0, 0.02), ctx, coll, 50 + k, sign=sign,
+                        **({"wide": wide} if ctx.get("one_size") else {}))
+        st["role"] = "behind"
+        stacks.append(st)
+        behind.append(st)
+    hmax = max(st["height_mm"] for st in stacks) * MM
+    height = hmax + (rng.uniform(0.03, 0.2) if van else rng.uniform(0.12, 0.5))
+    if not van:
+        height = max(height, rng.uniform(2.3, 2.7))
+    TM, fl = add_truck(rng, coll, (0, 0, 0), tyaw, width=width, height=height, depth=depth, fl=fl, van=van)
+    return {"van": van, "front": front, "behind": behind, "stacks": stacks, "TM": TM, "fl": fl, "tyaw": tyaw, "wide": wide,
+            "width": width, "height": height, "hmax": hmax}
+
+
 def make_scene(rng, idx, args, wood_imgs, bg_imgs):
     clear_scene()
     scene = bpy.context.scene
     coll = scene.collection
-    kind = rng.choices(["single", "corner", "row", "yard", "truck"], weights=[2, 3, 3, 3, 2])[0]
+    mix = SCENE_MIX[args.mix]
+    kind = rng.choices(list(mix), weights=list(mix.values()))[0]
     if args.kind:
         kind = args.kind
-    ground = rng.choice(["dirt", "dirt", "snow", "snow", "asphalt", "sand"])
+    v3 = args.mix == "v3"
+    if kind == "close":
+        ground = rng.choice(["dirt", "dirt", "grass", "grass", "snow", "snow", "asphalt"])
+    elif v3:
+        ground = rng.choice(["dirt", "dirt", "grass", "snow", "snow", "asphalt", "sand"])
+    else:
+        ground = rng.choice(["dirt", "dirt", "snow", "snow", "asphalt", "sand"])
+    in_truck = kind in ("truck", "truck_back")
     light = setup_world(rng, scene, p_sun=0.3 if ground == "snow" else 0.55)
-    if kind != "truck" or rng.random() < 0.9:
-        add_ground(rng, scene, coll, "asphalt" if kind == "truck" and rng.random() < 0.6 else ground)
-    snow = ground == "snow" and kind != "truck"
+    if not in_truck or rng.random() < 0.9:
+        add_ground(rng, scene, coll, "asphalt" if in_truck and rng.random() < 0.6 else ground)
+    snow = ground == "snow" and not in_truck
     # wood materials for this scene: a mix of fresh, brown, grey and dark tones
     tones = []
     for k in range(rng.randint(3, 5)):
@@ -995,29 +1316,44 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         "snow": snow, "asset_lib": None, "p_asset": 0.0, "v2_lib": None,
         # most real pallets are NOT EPAL: crude pallets dominate
         "p_crude": rng.choice([0.3, 0.6, 0.8, 1.0]),
+        "layout_mode": "" if v3 else "pairs", "p_untidy": 0.25 if v3 else 0.0,
     }
-    if args.pallet_source == "v2":
-        ctx["v2_lib"], ctx["v2_palette"] = build_v2_library(rng, n=args.asset_lib_size, snow=snow)
+    if args.pallet_source in ("v2", "v3"):
+        ctx["v2_lib"], ctx["v2_palette"] = build_v2_library(rng, n=args.asset_lib_size, snow=snow,
+                                                            version=args.pallet_source)
+        if args.pallet_source == "v3":
+            ctx["one_size"], ctx["p_wide"] = True, args.p_wide
     if args.pallet_source in ("asset", "mix"):
         ctx["asset_lib"] = build_asset_library(rng, n=args.asset_lib_size, snow=snow)
         ctx["p_asset"] = 1.0 if args.pallet_source == "asset" else 0.6
     if args.pallet_source == "asset":
         ctx["p_crude"] = 0.0
-
     def count():
-        r = rng.random()
-        if r < 0.45:
-            return 20
-        if r < 0.65:
-            return 25
-        if r < 0.82:
-            return rng.randint(8, 14)
-        return rng.randint(4, 28)
+        return (count_v3 if v3 else count_v2)(rng)
 
-    stacks, front = [], []
+    stacks, front, behind = [], [], []
     sid = 0
     n_back = 0
-    if kind == "truck":
+    fixed_d = None  # camera distance given directly (m from the target) instead of solved for a framing
+    lens = None
+    roll = 0.025
+    if kind == "truck_back":
+        tb = truck_back_scene(rng, ctx, coll)
+        stacks, front, behind = tb["stacks"], tb["front"], tb["behind"]
+        TM, fl, tyaw = tb["TM"], tb["fl"], tb["tyaw"]
+        fh = max(st["height_mm"] for st in front) * MM
+        target = TM @ Vector((rng.uniform(-0.35, 0.35), 0.5, fl + fh * rng.uniform(0.35, 0.65)))
+        az = rng.uniform(-0.4, 0.4)
+        cam_dir = Matrix.Rotation(tyaw + az, 3, "Z") @ Vector((0, 1, 0))
+        # phone held by someone standing on the ground, sometimes on the bumper / in the doorway
+        cam_h = max(rng.uniform(1.3, 1.9), fl + 0.3) if rng.random() < 0.8 else fl + rng.uniform(1.2, 1.6)
+        door = rng.uniform(0.5, 3.0)  # camera distance to the open back
+        fixed_d = door + 0.5
+        if door < 1.4 and rng.random() < 0.7:
+            lens = rng.uniform(13, 16)  # ultra-wide when standing close
+        roll = 0.04
+        n_clutter = 0
+    elif kind == "truck":
         tyaw = rng.uniform(-0.1, 0.1)
         TM, fl = add_truck(rng, coll, (0, 0, 0), tyaw)
         for k, cx in enumerate((-0.62, 0.62)):
@@ -1039,8 +1375,14 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         n_front = 1 if kind in ("single", "corner") else rng.randint(2, 4)
         if kind == "yard" and rng.random() < 0.3:
             n_front = rng.randint(1, 2)
+        if kind == "close":
+            n_front = rng.choice([1, 1, 2, 2, 3])
+        if kind == "long":
+            n_front = rng.choice([1, 1, 2, 2, 3])
         base_yaw = rng.uniform(0, 2 * math.pi)
         side_face = rng.random() < 0.5  # which face points along the row front
+        if kind == "long":
+            side_face = True  # the 1200 face looks at the camera
         gap = rng.uniform(0.02, 0.5)
         pos = 0.0
         row_dir = Vector((math.cos(base_yaw), math.sin(base_yaw), 0))
@@ -1053,7 +1395,7 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
             stacks.append(st)
             front.append(st)
             sid += 1
-            pos += (1.25 if side_face or args.pallet_source == "v2" else 1.05) + gap
+            pos += (1.25 if side_face or args.pallet_source in ("v2", "v3") else 1.05) + gap
         cs = [stack_corners_world(s) for s in front]
         allp = [p for c in cs for p in c]
         cen = sum(allp, Vector()) / len(allp)
@@ -1061,7 +1403,7 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         depth = 1.0 if side_face else 1.2
         extent = pos
         # back row: BEHIND the front row (away from the camera), often close behind it
-        if kind == "yard" or rng.random() < 0.25:
+        if kind == "yard" or rng.random() < (0.6 if kind == "close" else 0.25):
             n_back = rng.randint(1, 5)
             bgap = rng.uniform(0.1, 1.5)
             for k in range(n_back):
@@ -1072,11 +1414,14 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
                 stacks.append(bst)
                 if rng.random() < 0.3:  # tarp on a back stack
                     add_tarp(rng, coll, o, 1.4, 1.1, bst["height_mm"] * MM, drape=rng.uniform(0.2, 0.8))
-        n_clutter = add_clutter(rng, coll, ctx, cen, normal, row_dir, extent, front) if (kind == "yard" or rng.random() < 0.5) else 0
+        p_cl = 1.0 if kind in ("yard", "close") else 0.5
+        n_clutter = add_clutter(rng, coll, ctx, cen, normal, row_dir, extent, front) if rng.random() < p_cl else 0
         if kind == "single":
             az = rng.uniform(-0.35, 0.35)
-        elif kind == "corner":
+        elif kind in ("corner", "close"):
             az = rng.choice([-1, 1]) * rng.uniform(0.45, 1.0)
+        elif kind == "long":
+            az = rng.uniform(-0.3, 0.3)
         else:
             az = rng.choice([-1, 1]) * rng.uniform(0.2, 1.1)
         cam_dir = Matrix.Rotation(az, 3, "Z") @ (-normal)
@@ -1086,18 +1431,31 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         fill = rng.uniform(0.6, 1.15) if kind in ("single", "corner") else rng.uniform(0.55, 1.05)
         if max(s["height_mm"] for s in front) < 1300:  # low stacks: not photographed from up close
             fill = rng.uniform(0.35, 0.7)
+        if kind == "close":
+            # portrait phone shot from a corner of the nearest stack at 1.5-4 m, camera 1.2-1.7 m high
+            near = front[0] if az > 0 else front[-1]  # az > 0 puts the camera on the side of front[0]
+            nc = Vector(near["origin"])
+            target = nc.lerp(cen, rng.uniform(0.0, 0.35)) if len(front) > 1 else nc
+            target.z = rng.uniform(0.35, 0.6) * near["height_mm"] * MM
+            cam_h = rng.uniform(1.2, 1.7)
+            fixed_d = rng.uniform(1.5, 4.0) + 0.7
+            roll = 0.045
     # camera: phone main camera (about 26 mm equivalent; sometimes 2x), distance solved for the framing
     W, H = args.res
+    if args.res_mix:
+        W, H = rng.choices(args.res_mix, weights=args.res_w)[0]
     scene.render.resolution_x, scene.render.resolution_y = W, H
     cam_data = bpy.data.cameras.new("cam")
     cam_data.sensor_fit = "VERTICAL"
     cam_data.sensor_height = 36
     cam_data.lens = rng.uniform(24, 29) if rng.random() < 0.85 else rng.uniform(45, 55)
+    if fixed_d is not None:
+        cam_data.lens = lens or rng.uniform(24, 29)
     cam = bpy.data.objects.new("cam", cam_data)
     coll.objects.link(cam)
     scene.camera = cam
     front_pts = [p for s in front for p in stack_corners_world(s)]
-    d = args.cam_dist or 5.0
+    d = args.cam_dist or fixed_d or 5.0
     if args.cam_h:
         cam_h = args.cam_h
         cam_data.lens = 26.0
@@ -1105,11 +1463,14 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
     def place(dist):
         p = target - cam_dir * dist
         p.z = cam_h
+        if fixed_d is not None:  # a phone held close is not pointed up/down by more than ~25 degrees
+            lim = math.tan(math.radians(25)) * dist
+            target.z = min(max(target.z, cam_h - lim), cam_h + lim)
         cam.location = p
         cam.rotation_euler = (target - p).to_track_quat("-Z", "Y").to_euler()
         bpy.context.view_layer.update()
         return p
-    for _ in range(0 if args.cam_dist else 7):
+    for _ in range(0 if (args.cam_dist or fixed_d) else 7):
         place(d)
         bb = bbox_of(scene, cam, front_pts)
         if bb is None:
@@ -1118,11 +1479,34 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         ext = max((bb[2] - bb[0]) / W, (bb[3] - bb[1]) / H)
         d = min(max(d * ext / fill, 1.3), 25)
     pos = place(d)
-    cam.rotation_euler.y += rng.gauss(0, 0.025)
+    cam.rotation_euler.y += rng.gauss(0, roll)
+    cam.rotation_euler.x += rng.gauss(0, 0.03) if fixed_d else 0.0
     cam_data.shift_x = rng.uniform(-0.1, 0.1)
     cam_data.shift_y = rng.uniform(-0.1, 0.08)
     bpy.context.view_layer.update()
     add_backdrop(rng, coll, pos, target, bg_imgs)
+    n_bg = add_proc_background(rng, coll, pos, target) if (v3 and not bg_imgs) else 0
+    flash = False
+    if kind == "truck_back":
+        # daylight coming in through the open back (sky + ground bounce), sometimes the phone flash
+        al = bpy.data.lights.new("door", "AREA")
+        al.shape = "RECTANGLE"
+        al.size, al.size_y = tb["width"], tb["height"]
+        # radiance of a bright overcast sky (~0.4-1.2 of a white world of strength 1)
+        al.energy = tb["width"] * tb["height"] * math.pi * rng.uniform(0.3, 1.0)
+        ao = bpy.data.objects.new("door", al)
+        coll.objects.link(ao)
+        ao.matrix_world = (TM @ Matrix.Translation(Vector((0, -0.3, fl + tb["height"] / 2)))
+                           @ Matrix.Rotation(math.pi / 2, 4, "X"))  # area light emits along local -Z: now +y, into the body
+        if rng.random() < 0.35:
+            flash = True
+            fd = bpy.data.lights.new("flash", "SPOT")
+            fd.energy = rng.uniform(4, 15)
+            fd.spot_size = math.radians(100)
+            fd.shadow_soft_size = 0.01
+            fo = bpy.data.objects.new("flash", fd)
+            coll.objects.link(fo)
+            fo.matrix_world = cam.matrix_world.copy()
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
     scene.cycles.samples = args.samples
@@ -1140,18 +1524,21 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
     scene.view_settings.view_transform = "Standard"
     scene.view_settings.look = "None"
     scene.view_settings.exposure = (rng.uniform(-1.0, 0.0) - (0.3 if light["sunny"] else 0.0)
-                                    - (0.6 if ground == "snow" else 0.0))
+                                    - (0.6 if ground == "snow" and kind != "truck_back" else 0.0)
+                                    + (0.2 if kind == "truck_back" else 0.0))
     scene.render.image_settings.file_format = "PNG"
     bpy.context.view_layer.update()
     import time as _t
     t_l = _t.time()
-    labels = label_scene(scene, cam, front)
+    labels = label_scene(scene, cam, front + behind)
     t_l = _t.time() - t_l
     kept = [s for s in labels if s["keep"]]
     meta = {"kind": kind, "pallet_source": args.pallet_source, "ground": ground, "light": light,
             "lens_mm": round(cam_data.lens, 1), "cam_dist_m": round(d, 2), "cam_h_m": round(cam_h, 2),
-            "res": [W, H], "stacks": labels, "total_front_row": sum(s["n_pallets"] for s in kept),
-            "n_back_stacks": len(stacks) - len(front), "n_clutter": n_clutter, "label_s": round(t_l, 2)}
+            "res": [W, H], "stacks": labels, "mix": args.mix, "n_bg_objects": n_bg, "flash": flash,
+            "truck": ({"van": tb["van"], "width_m": round(tb["width"], 2), "height_m": round(tb["height"], 2),
+                       "n_behind": len(behind)} if kind == "truck_back" else None), "total_front_row": sum(s["n_pallets"] for s in kept),
+            "n_back_stacks": len(stacks) - len(front) - len(behind), "n_clutter": n_clutter, "label_s": round(t_l, 2)}
     return scene, meta
 
 
@@ -1167,19 +1554,29 @@ def main():
     ap.add_argument("--res", default="960x1280")
     ap.add_argument("--samples", type=int, default=10)
     ap.add_argument("--threads", type=int, default=0)
-    ap.add_argument("--pallet-source", choices=["v2", "own", "asset", "mix"], default="v2",
+    ap.add_argument("--p-wide", type=float, default=0.55, help="v3: share of stacks made of 1200x1000 pallets")
+    ap.add_argument("--pallet-source", choices=["v2", "v3", "own", "asset", "mix"], default="v2",
                     help="v2 = assets/pallet_v2.py, ~70%% generic / 30%% EPAL (default); own = procedural box "
                          "pallets of this file (EPAL + crude); asset = assets/eur_pallet.py (v1) EPAL only; "
                          "mix = v1 EPAL, own EPAL and own crude pallets mixed (the r1 render set)")
     ap.add_argument("--asset-lib-size", type=int, default=0, help="pallets built per scene (default v2: 14, v1: 4)")
     ap.add_argument("--cam-dist", type=float, default=0.0, help="preview: fixed camera distance (m)")
     ap.add_argument("--cam-h", type=float, default=0.0, help="preview: fixed camera height (m)")
-    ap.add_argument("--kind", default="", help="force a scene kind (single/corner/row/yard/truck)")
+    ap.add_argument("--kind", default="", help="force a scene kind (single/corner/row/yard/truck; v3 also "
+                                                "truck_back/close/long)")
+    ap.add_argument("--mix", choices=sorted(SCENE_MIX), default="v3",
+                    help="scene mix and stacking: v2 = second run (pure pairs), v3 = third run (default)")
+    ap.add_argument("--res-mix", default="", help="per-image random resolution, e.g. 768x1024:0.6,960x1280:0.4")
     ap.add_argument("--no-render", action="store_true", help="labels/meta only (for checking scene logic)")
     args = ap.parse_args(argv)
     args.res = tuple(int(v) for v in args.res.split("x"))
+    args.res_w = []
+    if args.res_mix:
+        rm = [t.split(":") for t in args.res_mix.split(",")]
+        args.res_mix = [tuple(int(v) for v in r[0].split("x")) for r in rm]
+        args.res_w = [float(r[1]) if len(r) > 1 else 1.0 for r in rm]
     if not args.asset_lib_size:
-        args.asset_lib_size = 14 if args.pallet_source == "v2" else 4
+        args.asset_lib_size = {"v2": 14, "v3": 16}.get(args.pallet_source, 4)
     wood_imgs, bg_imgs = [], []
     if args.assets:
         for sub, lst in (("wood", wood_imgs), ("bg", bg_imgs)):

@@ -162,3 +162,71 @@ validation worse (mean error 3.2) and is not used.
 
 Known mismatch: the generator stacks pure pairs from the ground; real yard stacks start and end with a single
 pallet (20 = 1 + 9 pairs + 1).
+
+## Third run: renders closer to the real photos
+
+Changes in `render_scenes.py` (default `--mix v3`; `--mix v2` keeps the second run's scene mix and pure-pair
+stacking, though not its exact random streams). Label rules are unchanged (one-edge design: the best visible corner
+column; both blocks of a pair from the short face/corner, single pallets' edge block too).
+
+* **Stacking as in the real yard/truck** (DECISIONS.md entry 17): per stack a random layout among
+  single + pairs + single (`SPS`, a yard 20 = 1 + 9 pairs + 1), pairs + single on top (`PS`, a truck 25 = 12 pairs
+  + 1), single at the bottom + pairs (`SP`) and pure pairs (`P`), restricted by parity. Pallets per stack 4..25
+  with peaks at 20 (33%) and 25 (17%). `n_pallets` is exact; `layout` and `layers` (bottom to top, `S` single,
+  `P` pair, `U`+`C` a pair whose upper pallet lies crooked on top) are in the meta.
+* **Untidy tops**: 25% of stacks (50% of partial ones, i.e. not 20/25) have the top 1-2 pallets shifted
+  2-11 cm and turned 1.5-7 degrees; 30% of those have the last pallet lying crooked on top (turned 10-40 degrees,
+  tilted 2-7 degrees, not nested). `untidy`/`crooked` in the meta.
+* **New scene kinds** (v3 weights): `truck_back` 30, `close` 25, `long` 13, plus the old `corner` 8, `row` 9,
+  `yard` 10, `single` 5 (the old `truck` kind is only in v2).
+  * `truck_back`: a big truck (2.35-2.48 m wide, floor 1.0-1.3 m) or a small van (Gazelle-like: 2.05-2.25 m wide,
+    floor 0.75-1.05 m, roof 3-20 cm above the tallest stack, a stack to the roof holds 21-24; tent bodies with
+    coloured walls) seen from the open back at 0.5-3 m (ultra-wide 13-16 mm when closer than 1.4 m). Front row:
+    two stacks side by side, one showing its short face and one its long face (80%), or one stack; 55% of front
+    stacks are full, others partial. 0-2 further full stacks stand behind the front row (role `behind`): they are
+    labelled only when their edge column covers more than half of their projected height (`edge_vis` > 0.5, >= 3
+    edge blocks), so a stack showing only its top layers over another one gets no label. Daylight through the
+    open back is an area light with sky-like radiance; 35% phone flash.
+  * `close`: portrait phone shot of 1-3 stacks from a corner (45-57 degrees off the face) at 1.5-4 m from the nearest
+    stack's corner, camera 1.2-1.7 m high, slight tilt and roll; dirt/grass/snow ground; always clutter, 60% a
+    back row.
+  * `long`: 1-3 stacks with the 1200 mm face towards the camera (within 17 degrees), one block per layer visible.
+* **Background without photos**: run 3 uses no `--assets` (no photo backdrops or wood photo textures). Procedural
+  background instead: tree clumps, sheds/warehouses/containers, fences, parked vehicles 6-35 m away; new `grass`
+  ground; the ground plane is larger so its edge is not in view.
+* **Stacks cut by the frame** (close shots, ultra-wide in trucks) were left unlabelled when < 30% of their projected
+  box was in frame, even with 20+ clearly visible blocks (2 of the first 28 truck renders). Such a front-row stack is
+  now labelled when its visible edge column has >= 4 blocks (`KEEP_CUT_EDGE_BLOCKS` in `render_scenes.py`;
+  `postprocess.py --keep-cut 4` re-applies it to metas rendered before the rule; `keep_cut` in the meta).
+* `--res-mix 768x1024:0.75,960x1280:0.25` picks the resolution per image.
+
+```bash
+S=/tmp/synth3
+# sample check first (per new kind, labels drawn and inspected):
+#   blender -b -P ml/synth/render_scenes.py -- --out $S/s1 --start 0 --n 3 --seed 31 --kind truck_back --threads 1 \
+#       --res 768x1024 --samples 8          (same with --kind close / long)
+# full run: 4 processes x 1 thread on 4 cores
+for k in 0 1 2 3; do
+  blender -b -P ml/synth/render_scenes.py -- --out $S/r3 --start $((k*1000)) --n 130 --seed 33 --threads 1 \
+      --res 768x1024 --res-mix 768x1024:0.75,960x1280:0.25 --samples 8 &
+done
+python ml/synth/postprocess.py $S/r3 --out $S/ds_edge --blocks edge --val 0.15 --keep-cut 4 --sheet $S/sheet.jpg
+```
+
+**Third-run set** (stopped at 300 images on request instead of 500: 108.7 s per image per process on 4 processes
+x 1 thread, i.e. ~2.2 images/min; truck interiors 158 s): 300 images (215 at 768x1024, 85 at 960x1280),
+260 train / 40 valid, 576 labelled stacks, 8624 edge-block boxes. Scene kinds: truck_back 93 (46 van, 47 truck;
+82 stacks behind the front row, 22 of them labelled by the >50% edge rule; 29 with flash), close 70, long 47,
+yard 27, row 27, corner 22, single 14. Views of labelled stacks: face 319, long side 257. Layouts: SPS 209, PS 195,
+P 120, SP 52; untidy tops 244, crooked top pallet 69. n_pallets: 20 x150, 25 x88, 23 x50, 22 x32, 24 x26, the rest
+spread over 4-21. 9 cut stacks labelled by `--keep-cut 4`; 5 front-row stacks remain unlabelled (too little visible).
+
+### Pallet asset v3 (`--pallet-source v3`, code ready, not yet used for a render set)
+
+`assets/pallet_v3.py` (team-supplied) adds 1200x1000 generic pallets (`generic_1000`), wet / two_tone wood,
+broken boards, rotated blocks and a mud layer. With `--pallet-source v3` the per-scene library (16 pallets) is half
+1200x1000 and half 1200x800 (generic pallets re-seeded until they are 800 wide, plus EPAL); each stack is made of ONE
+pallet size (`--p-wide 0.55` = share of 1200x1000 stacks; in a truck the whole load is one size and the layout
+widens accordingly). Rates per library pallet: wet 1.2/16.2 and two_tone 1.5/16.2 of the variant weights, mud 25%,
+broken_board 15%, rotated_block 8%, pressed blocks re-drawn for 30%. `pallet_size`, `variants`, `defects` per
+stack in the meta. `--pallet-source v2` is unchanged.
