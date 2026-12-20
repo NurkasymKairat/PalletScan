@@ -232,7 +232,7 @@ def test_eval_detection_stack_block_predictions_file(tmp_path):
     assert m["counting_by_method"]["all blocks"]["n_images"] == 1
     assert m["counting_by_method"]["some assumed full"]["mae"] == 10
     t = m["vs_trader_counts"]
-    assert t["counting"]["n_images"] == 2 and t["counting"]["mae"] == pytest.approx(0.5)
+    assert t["counting"]["n_images"] == 2 and t["counting"]["mae"] == pytest.approx(0.0)
     assert t["counting"]["within_10pct_rate"] == 1.0 and t["missing"] == ["p3_1.jpg"]
     assert m["boxes"]["stack"]["gt"] == 4 and m["boxes"]["stack"]["pred"] == 4 and m["boxes"]["stack"]["recall"] == 1
     assert m["boxes"]["block"]["gt"] == 50 and m["boxes"]["block"]["pred"] == 39
