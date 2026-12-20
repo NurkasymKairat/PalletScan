@@ -653,3 +653,28 @@ def test_huge_photo_is_shrunk_for_the_model_and_boxes_scaled_back(monkeypatch, t
     assert (block.x1, block.y1, block.x2, block.y2) == (2000, 1000, 2200, 1120)
     detector.detect_raw(Image.new("RGB", (4096, 3000)))   # at the limit: passed as is
     assert seen[-1] == (4096, 3000)
+
+
+def test_top_of_a_hidden_stack_is_counted_like_the_level_stack_next_to_it():
+    from app import stacks
+    # left: a back stack counted by blocks; right: a lower front stack with the top four
+    # layers of a hidden stack visible above it, level with the left stack's top
+    left = (100, 100, 400, 1000)
+    front = (450, 500, 900, 1000)
+    blocks = []
+    for k in range(11):                                   # left: 11 layers of pairs
+        y = 120 + k * 80
+        blocks += [(300, y, 340, y + 40), (350, y, 390, y + 40)]
+    for k in range(6):                                    # front: 6 layers of pairs
+        y = 520 + k * 80
+        blocks += [(460, y, 500, y + 40), (510, y, 550, y + 40)]
+    hidden = [(600, 120 + k * 80, 640, 160 + k * 80) for k in range(4)]
+    res = stacks.count_photo([left, front], blocks + hidden, (1200, 1100))
+    assert [(r.count, r.method) for r in res[:2]] == [(22, "blocks"), (12, "blocks")]
+    assert (res[2].count, res[2].method, res[2].unassigned, res[2].estimated) == (22, "height", True, True)
+    assert len(res) == 3
+    # the same column with no level stack next to it stays "blocks seen"
+    res = stacks.count_photo([front], blocks[22:] + hidden, (1200, 1100))
+    assert (res[-1].count, res[-1].method, res[-1].unassigned) == (4, "blocks", True)
+    note = stacks.stack_notes([stacks.StackNoteItem(0, 3, 22, "height", True)], False)
+    assert "hidden behind another one" in note[0] and "22" in note[0]

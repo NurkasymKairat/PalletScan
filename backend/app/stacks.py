@@ -279,6 +279,30 @@ def height_ratio(box: BoxT, ref: BoxT, same_depth_tol: float = SAME_DEPTH_TOL) -
     return (h / w) / (rh / rw)
 
 
+# Tops within this share of the reference stack's height are "level" (same load height).
+LEVEL_TOP_TOL = 0.12
+
+
+def hidden_stack_reference(blocks: Sequence[BoxT], group: Sequence[int], stacks: Sequence[BoxT],
+                           refs: Sequence[int]) -> int | None:
+    """A column of blocks outside every stack box that stands right ABOVE a counted stack is
+    the visible top of a stack hidden behind it (a truck loaded in two rows). Returns the
+    counted stack whose top is level with that column (the nearest in x), or None."""
+    bh = statistics.median(blocks[j][3] - blocks[j][1] for j in group)
+    group = [j for j in group if blocks[j][3] - blocks[j][1] <= 2 * bh]  # not a block: too big
+    top = min(blocks[j][1] for j in group)
+    bottom = max(blocks[j][3] for j in group)
+    cx = statistics.median(_cx(blocks[j]) for j in group)
+    front = [i for i in refs if stacks[i][0] <= cx <= stacks[i][2] and bottom <= stacks[i][1] + 2 * bh]
+    if not front:
+        return None
+    level = [i for i in refs if i not in front
+             and abs(stacks[i][1] - top) <= LEVEL_TOP_TOL * (stacks[i][3] - stacks[i][1])]
+    if not level:
+        return None
+    return min(level, key=lambda i: abs((stacks[i][0] + stacks[i][2]) / 2 - cx))
+
+
 def count_photo(stacks: Sequence[BoxT], blocks: Sequence[BoxT], image_size: tuple[int, int],
                 settings: CountSettings | None = None, *,
                 stack_confidences: Sequence[float] | None = None) -> list[StackCount]:
@@ -311,10 +335,22 @@ def count_photo(stacks: Sequence[BoxT], blocks: Sequence[BoxT], image_size: tupl
             count = max(count, len(idx))  # an estimate is never below the blocks actually seen
         out.append(StackCount(stack_index=i, box=tuple(box), confidence=confs[i], count=count,
                               method=method, block_indices=list(idx), layers=layers))
-    loose = loose_columns(blocks, unassigned)
+    loose: list[int] = []
+    for group in _x_groups(blocks, unassigned):
+        if len(group) < MIN_LOOSE_COLUMN:
+            continue
+        ref = hidden_stack_reference(blocks, group, grown, refs)
+        if ref is None:
+            loose.extend(group)
+            continue
+        # The top of a stack standing behind a counted one: the rest of it is hidden, so it
+        # is taken to be as high as the counted stack whose top is level with it.
+        out.append(StackCount(stack_index=None, box=None, confidence=None,
+                              count=max(edges[ref].count, len(group)), method="height",
+                              block_indices=sorted(group), unassigned=True))
     if loose:
         out.append(StackCount(stack_index=None, box=None, confidence=None, count=len(loose),
-                              method="blocks", block_indices=loose, unassigned=True))
+                              method="blocks", block_indices=sorted(loose), unassigned=True))
     return out
 
 
@@ -339,10 +375,11 @@ def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool) -> list[str]:
     """Notes listing estimated, user-corrected and unassigned counts (included photos only)."""
     notes: list[str] = []
     height = [i for i in items if not i.unassigned and i.method == "height"]
+    hidden = [i for i in items if i.unassigned and i.method == "height"]
     default = [i for i in items if not i.unassigned and i.method == "default"]
     pairs = [i for i in items if not i.unassigned and i.method == "pairs"]
     manual = [i for i in items if i.method == "manual"]
-    loose = [i for i in items if i.unassigned and i.method != "manual"]
+    loose = [i for i in items if i.unassigned and i.method == "blocks"]
     if pairs:
         notes.append(
             "Counted from the long side, where one block per pair of pallets is visible (2 x layers - 1; "
@@ -353,6 +390,12 @@ def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool) -> list[str]:
             "Estimated from the stack's height, compared with stacks counted block by block in the same "
             "photo (can be off by several pallets): "
             + ", ".join(f"{_where(i, multi_photo)} ({i.count})" for i in height) + "."
+        )
+    for i in hidden:
+        where = f" in photo {i.photo_index + 1}" if multi_photo else ""
+        notes.append(
+            f"A stack{where} is mostly hidden behind another one (only its top is visible); it is assumed "
+            f"to be as high as the stack next to it: {i.count} pallets. Correct the number if you know it."
         )
     if default:
         notes.append(
