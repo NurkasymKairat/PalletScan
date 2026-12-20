@@ -204,7 +204,7 @@ def test_eval_detection_stack_block_predictions_file(tmp_path):
     test = _test_split(tmp_path)
     preds = {"images": {
         "p1_1.jpg": {"stacks": [{"box": _box(20, 40, 180, 280), "confidence": 0.9}],
-                     "detections": _blocks(20, 40, 280, L20)[:-1]},                 # top single missed: 19
+                     "detections": _blocks(20, 40, 280, L20)[:-1]},                 # top single missed: added back
         "p2_1.jpg": {"stacks": [{"box": _box(20, 40, 180, 280), "confidence": 0.9},
                                 {"box": _box(220, 140, 300, 260), "confidence": 0.8},
                                 {"id": 9, "box": None, "count": 3, "method": "blocks", "unassigned": True}],
@@ -222,13 +222,13 @@ def test_eval_detection_stack_block_predictions_file(tmp_path):
     m = json.loads((out / "sb.json").read_text())
     assert m["mode"] == "stack_block" and "stack + block labels" in m["mode_reason"]
     per = {r["image"]: r for r in m["per_image"]}
-    assert per["p1_1.jpg"]["pred"] == 19 and per["p1_1.jpg"]["label"] == 20
+    assert per["p1_1.jpg"]["pred"] == 20 and per["p1_1.jpg"]["label"] == 20  # box continues above the blocks
     assert per["p2_1.jpg"]["label"] is None and per["p2_1.jpg"]["method"] == "some by height"
     assert per["p2_1.jpg"]["pred"] == 20 + 10  # 20 blocks + estimated half-height stack
     assert per["p3_1.jpg"]["pred"] == 20 and per["p3_1.jpg"]["method"] == "some assumed full"
     assert m["not_countable_from_labels"] == ["p2_1.jpg"]
     c = m["counting"]
-    assert c["n_images"] == 2 and c["mae"] == pytest.approx((1 + 10) / 2) and c["within_1_rate"] == 0.5
+    assert c["n_images"] == 2 and c["mae"] == pytest.approx((0 + 10) / 2) and c["within_1_rate"] == 0.5
     assert m["counting_by_method"]["all blocks"]["n_images"] == 1
     assert m["counting_by_method"]["some assumed full"]["mae"] == 10
     t = m["vs_trader_counts"]
