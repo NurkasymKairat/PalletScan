@@ -221,12 +221,125 @@ yard 27, row 27, corner 22, single 14. Views of labelled stacks: face 319, long 
 P 120, SP 52; untidy tops 244, crooked top pallet 69. n_pallets: 20 x150, 25 x88, 23 x50, 22 x32, 24 x26, the rest
 spread over 4-21. 9 cut stacks labelled by `--keep-cut 4`; 5 front-row stacks remain unlabelled (too little visible).
 
-### Pallet asset v3 (`--pallet-source v3`, code ready, not yet used for a render set)
+### Pallet asset v3 (`--pallet-source v3`, first used in the fourth run)
 
 `assets/pallet_v3.py` (team-supplied) adds 1200x1000 generic pallets (`generic_1000`), wet / two_tone wood,
 broken boards, rotated blocks and a mud layer. With `--pallet-source v3` the per-scene library (16 pallets) is half
 1200x1000 and half 1200x800 (generic pallets re-seeded until they are 800 wide, plus EPAL); each stack is made of ONE
 pallet size (`--p-wide 0.55` = share of 1200x1000 stacks; in a truck the whole load is one size and the layout
 widens accordingly). Rates per library pallet: wet 1.2/16.2 and two_tone 1.5/16.2 of the variant weights, mud 25%,
-broken_board 15%, rotated_block 8%, pressed blocks re-drawn for 30%. `pallet_size`, `variants`, `defects` per
-stack in the meta. `--pallet-source v2` is unchanged.
+broken_board 15%, rotated_block 15%, pressed blocks re-drawn for 30%. Because a stack draws many library
+pallets, a rotated block ended up in almost every stack; now only `--rot-block-stacks 0.17` of the stacks may use the
+rotated-block pallets (the stack then starts with one), the others skip them: 12% of the v3 stacks of the fourth run
+contain one. `pallet_size`, `variants`, `defects` per stack in the meta. `--pallet-source v2` is unchanged.
+
+## Fourth run: bases in snow and shadow, angled rows, vans with hidden bottoms, v3 pallets, negatives
+
+Aimed at the failures seen on the trader's photos: the bottom layer missed when the stack stands in snow or in
+shadow, the stack box ending above a bottom layer half hidden by the neighbour stack in a small van, far stacks of a
+row seen at an angle (small blocks), 1200x1000 pallets (never in training before), and a false block on a photo
+without pallets. Everything new is behind `--mix v4` (or `--kind`/`--base`/`--fine`); `--mix v3` and `--mix v2`
+behave as before (v3 pallets: see the rotated-block change above).
+
+**`--mix v4`** draws one of four groups per scene (`group` in the meta):
+
+* `plain` (45): a third-run scene (kind drawn from the v3 mix) with v3 pallets.
+* `base` (30): an outdoor scene (close 35, row 20, yard 20, corner 15, single 10) with `base` `snow` or `shadow`:
+  * `snow`: the snow surface lies 30-80 mm above the stack floor (`snowground` plane at that height), and a snow
+    heap mesh around each front stack (and half of the others) rises 0-50 mm more against the bottom pallet and
+    falls off over 0.1-0.35 m. Snow never covers more than 70% of the bottom pallet's block height. 30% of these
+    scenes also get the low sun of `shadow`.
+  * `shadow`: dark ground (wet mud, asphalt, dirt, sometimes snow) and either a low sun (5-14 degrees, 65%) from
+    behind the photographer whose light is blocked by a row of uneven boxes far behind the camera (invisible to the
+    camera), so the bottom 0.15-0.6 m of the stacks lie in shadow (`base_shadow` in the meta), or overcast light (35%).
+    Exposure is set for the bright top (`expose_top`); `postprocess.py` then caps its auto gain at 1.05 for these
+    images so the shaded base stays dark.
+* `angled` (13): a yard row of 3-5 stacks seen 54-75 degrees off its front, aimed between the near end and the
+  middle, framed for the whole row (fill 0.8-1.1), back row in 50%, clutter in 70%; half of these at the larger
+  resolution of `--res-mix`.
+* `van_hidden` (12): a van (truck_back) with a low stack (5-16) near the door in one lane and a full stack set back
+  0.35-1.3 m in the other lane; the camera (1.5-3.2 m from the door, no ultra-wide) stands on the low stack's side,
+  so the low stack hides part of the bottom layers of the set-back one. The van body is made deep enough for every
+  stack (with `--mix v4` for all truck_back scenes: before, a stack behind the front row of a short van could stick
+  out through its front wall).
+
+With `--pallet-source auto` the `plain` scenes use v3 pallets and the other groups v3 with `--p-v3 0.5`, else v2.
+
+**Label changes with `--mix v4`** (`label_scene(fine=True)`, `fine_labels` in the meta):
+
+* Exact stack boxes: the coarse grid box (hits grown by one grid cell) is refined by scanning each edge with rays
+  every 1.5 px, and it always contains its labelled edge blocks. Boxes of earlier runs are up to one grid cell
+  (~1/26 of the stack height) looser.
+* Bottom under snow: blocks of the two lowest pallets are labelled when >= 10% of their sides is visible and
+  visible + snow-covered >= 30% (`snow` = covered share, per block). The box covers the visible part. The stack box
+  ends at the snow line.
+* Hidden bottom: when the rays to the bottom pallet's floor corners hit another object first (a neighbour stack,
+  clutter; not snow, not the ground), the box is extended down to the lowest such corner (`amodal_bottom_px`). This
+  applies to every stack, not only in vans, so that one rule holds everywhere.
+* Edge column: among corner columns with the same number of visible blocks the one nearest to the camera is taken
+  (before: the larger summed visibility, which sometimes picked the far corner).
+
+**Negatives** (`--kind negative`, `negative` in the meta): no pallets at all and empty labels. Variants: an empty yard
+(5) with 0-4 groups of block-like distractors (plank stacks with spacer sticks, loose boards, cardboard boxes, bricks,
+slatted crates, concrete blocks) and tarps, an empty truck or van body (2) with or without boards/boxes/crates, and a
+wooden desk or workbench in front of a wall (3) with a soldering iron, mugs, small wooden blocks, boxes, papers and
+tools under a ceiling lamp. `main()` writes these although no stack is labelled.
+
+```bash
+S=/tmp/synth4
+# samples first (labels drawn and inspected), e.g.
+#   blender -b -P ml/synth/render_scenes.py -- --out $S/s3 --start 50 --n 1 --seed 43 --mix v4 --pallet-source auto \
+#       --kind close --base snow --threads 1 --res 768x1024 --samples 8      (also --kind angled / van_hidden / negative)
+for k in 0 1 2 3; do   # stopped after 74 min
+  blender -b -P ml/synth/render_scenes.py -- --out $S/r4 --start $((k*1000)) --n 80 --seed 44 --mix v4 \
+      --pallet-source auto --threads 1 --res 768x1024 --res-mix 768x1024:0.75,960x1280:0.25 --samples 8 &
+done
+for k in 0 1 2 3; do   # negatives
+  blender -b -P ml/synth/render_scenes.py -- --out $S/neg --start $((5000+k*100)) --n 11 --seed 46 --mix v4 \
+      --kind negative --threads 1 --res 768x1024 --res-mix 768x1024:0.75,960x1280:0.25 --samples 8 &
+done
+python ml/synth/postprocess.py $S/r4 --out $S/ds_edge --blocks edge --val 0.15 --keep-cut 4 --sheet $S/sheet.jpg
+python ml/synth/postprocess.py $S/neg --out $S/ds_neg --blocks edge --val 0
+```
+
+**Fourth-run set**: 181 images in 74 min on 4 processes x 1 thread (97.7 s per image per process, labelling 1-36 s of
+it), 158 train / 23 valid, 374 labelled stacks, 5625 edge-block boxes.
+
+| group | images | kinds | v3 / v2 pallets |
+|---|---|---|---|
+| plain | 81 | truck_back 27 (14 van, 13 truck), close 19, long 12, row 8, yard 6, corner 5, single 4 | 81 / 0 |
+| base | 61 | close 20, row 14, corner 13, yard 8, single 6; snow 32 (7 with low sun), shadow 29 (20 low sun, 9 overcast) | 26 / 35 |
+| angled | 19 | angled | 10 / 9 |
+| van_hidden | 20 | van_hidden | 6 / 14 |
+
+All: 123 images with v3 pallets (68%), 58 with v2; labelled stacks by size 1200x1000: 138, 1200x800: 116, v2: 120.
+65 images at 960x1280 (36%, more than the 25% asked of `--res-mix`: angled scenes take the larger size half of the
+time, the rest is chance). 35 of 290 v3 stacks contain a rotated block. Snow: the bottom pallet's edge block is
+labelled in 46 of 57 labelled snow stacks (49 edge blocks partly under snow). 57 stack boxes were extended over a
+hidden bottom (median 5 px, 4 over 50 px; 7 in van_hidden scenes). 8 stacks behind the front row are labelled.
+25 front-row stacks stay unlabelled (too little visible).
+
+**Negatives**: 44 images in 7 min (scenes without stacks render fast): 24 yard, 13 desk, 7 truck/van. In the Colab
+archive (`palletscan_train2.zip`, built outside the repository) 39 go to train and 5 to valid, each with an empty
+label file. Seen on the sheet: one desk render is nearly white (overexposed), two frames show mostly a wall, and a few
+yard frames show only ground and background with no distractor; they still serve as negatives. An earlier desk lamp
+setting (80-400 W) overexposed most desk scenes and was lowered to 8-50 W before this set was rendered.
+
+**Known mismatches / problems seen on the samples**
+
+* Snow is a flat, uniform, slightly blue-grey material; the heaps are low (the 70% burial cap leaves 0-25 mm for the
+  heap when the snow is already 60-80 mm deep), so "snow heaped against the base" is weak in most images. Snow in the
+  caster's shadow looks grey, not like snow.
+* A half-buried block often shows only a thin strip (8-10 px high) above the snow; it is labelled when its strip
+  is >= 6 px high, otherwise not (11 of 57 snow stacks have no bottom edge block label, for this or other reasons).
+* Shadow scenes: with overcast light the base is only slightly darker than the top; the strong cases are the
+  low-sun ones. The shadow line is straight-ish (boxes of different heights), real shadows of neighbour stacks are
+  not modelled.
+* van_hidden: the set-back stack's outer side usually stays visible down to the floor, so in most of these scenes
+  the box reaches the floor without the amodal extension; the extension itself happened in 7 of them.
+* The amodal bottom rule also extends boxes in rows and close shots behind clutter in front of a stack. With the
+  production rule (DECISIONS.md entry 26: a box continuing > 1.4 layer steps below the lowest block adds a single)
+  a model trained on these boxes may add a pallet for a stack whose hidden bottom it cannot see; worth checking.
+* Angled rows: sometimes the camera ends up close to the nearest stack, so it fills most of the frame and only 1-2
+  far stacks are small.
+* The rest as in the third run (procedural background, no photo textures, renders noisier than phone photos).

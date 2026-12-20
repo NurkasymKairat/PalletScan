@@ -458,7 +458,9 @@ def build_v2_library(rng, n=14, snow=False, p_generic=0.7, version="v2"):
         if version == "v3":
             ptype = "generic_1000" if k % 2 == 0 else ptype
             variants, vw = variants + ["wet", "two_tone"], vw + [1.2, 1.5]
-            dl += [("broken_board", 0.15), ("rotated_block", 0.08)]
+            # rotated_block: built into ~15% of the library, but build_stack_v2 lets only a share of the
+            # stacks (--rot-block-stacks) use those pallets; otherwise nearly every stack had one
+            dl += [("broken_board", 0.15), ("rotated_block", 0.15)]
             if rng.random() < 0.3:
                 kw["pressed_ratio"] = rng.random()
         # real yard wood is mostly light honey/brown; grey and black boards are a minority
@@ -579,6 +581,13 @@ def build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True,
             wide = rng.random() < ctx.get("p_wide", 0.5)
         size = 1000 if wide else 800
         lib = [p for p in lib if (p["W"] > 900) == wide] or lib
+    rot_first = None
+    if ctx.get("one_size"):  # v3: only some stacks contain a pallet with a rotated block
+        rot = [p for p in lib if "rotated_block" in p.get("defects", [])]
+        if rot and rng.random() < ctx.get("p_rot_stack", 1.0):
+            rot_first = rng.choice(rot)
+        else:
+            lib = [p for p in lib if "rotated_block" not in p.get("defects", [])] or lib
     gen = [p for p in lib if p["type"] != "epal"] or lib
     epal = [p for p in lib if p["type"] == "epal"] or lib
     p_gen = rng.choice([0.5, 0.7, 0.85, 1.0]) if front else 0.7
@@ -603,9 +612,14 @@ def build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True,
     cur = None
     n_nested = 0
     ymin, ymax = 1e9, -1e9
+    base_local = None  # (jx, jy + dy, rot, W) of the bottom pallet: snow heaps are built around it
+    base_block_z = None  # z range (mm) of the bottom pallet's blocks
 
     def pick():
-        nonlocal cur
+        nonlocal cur, rot_first
+        if rot_first is not None:  # this stack contains a rotated-block pallet: start the first run with it
+            cur, rot_first = rot_first, None
+            return cur
         if cur is None or rng.random() < 0.6:  # runs of the same make are common
             cur = rng.choice(gen if rng.random() < p_gen else epal)
         return cur
@@ -655,6 +669,10 @@ def build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True,
             local = Matrix.Translation(Vector((jx, jy + dy, z0)) * MM) @ Matrix.Rotation(rot, 4, "Z")
             if tilt:
                 local = local @ Matrix.Rotation(tilt, 4, "X")
+            if p == 0:
+                base_local = (jx, jy + dy, rot, pal["W"])
+                zb = pal["top"] + pal["cross"] if flipped else pal["base"]
+                base_block_z = (z0 + zb, z0 + zb + pal["bh"])
             if flipped:
                 local = local @ Matrix.Translation(Vector((0, 0, pal["h"])) * MM) @ Matrix.Diagonal((1, 1, -1, 1))
             objs, blocks = add_v2_pallet(pal, stack_mat @ local, coll, f"s{stack_id}p{p}_", rng, ctx["v2_palette"])
@@ -684,7 +702,79 @@ def build_stack_v2(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True,
         "pallets": pallets, "messy": messy, "p_crude": p_gen, "corners": corners, "role": "front",
         "footprint": (stack_mat @ Matrix.Translation(Vector((-0.6, -0.4, 0))), 1200, ymax - ymin, z),
         "objects": objects, "styles": sorted({q["style"] for q in pallets}),
+        "stack_mat": stack_mat, "base_local": base_local, "base_block_z": base_block_z,
     }
+
+
+def add_snow_heap(rng, st, coll, mat, level_mm, max_burial=0.7, margin=0.6, n=44):
+    """Snow heaped against the base of a stack (fourth run, base 'snow'). The ground snow surface is at
+    `level_mm`; around the bottom pallet the surface rises by 0-50 mm per side and falls off over 0.1-0.35 m.
+    The heap never covers more than `max_burial` of the bottom pallet's block height, so the top of the
+    lowest edge block stays visible (it must still be labelled). Inside the footprint the snow lies at the
+    ground level (between the blocks). Named 'snow*': label_scene treats it as a soft occluder."""
+    if st.get("base_local") is None:
+        return None
+    jx, jy, rot, W = st["base_local"]
+    zb0, zb1 = st["base_block_z"]
+    cap = zb0 + max_burial * (zb1 - zb0)  # highest snow surface allowed against the base
+    level = min(level_mm, cap - 8)
+    amp = [max(0.0, min(rng.choice([0, 15, 25, 40, 50]), cap - level)) for _ in range(4)]  # -x, +x, -y, +y
+    r = rng.uniform(100, 350)
+    hx, hy = 600.0, W / 2
+    ex, ey = hx + margin * 1000, hy + margin * 1000
+    me = bpy.data.meshes.new("snowheap")
+    bm = bmesh.new()
+    vs = {}
+    ph = [rng.uniform(0, 6.3) for _ in range(4)]
+    for i in range(n + 1):
+        for j in range(n + 1):
+            x = -ex + 2 * ex * i / n
+            y = -ey + 2 * ey * j / n
+            dx, dy = abs(x) - hx, abs(y) - hy
+            if dx <= 0 and dy <= 0:
+                z = level
+            else:
+                d = math.hypot(max(dx, 0), max(dy, 0))
+                a = max(amp[0 if x < 0 else 1] if dx > 0 else 0, amp[2 if y < 0 else 3] if dy > 0 else 0)
+                if dx > 0 and dy > 0:
+                    a = min(amp[0 if x < 0 else 1], amp[2 if y < 0 else 3])
+                wob = 1 + 0.25 * math.sin(x / 140 + ph[0]) * math.sin(y / 170 + ph[1])
+                z = level + a * wob * math.exp(-(d / r) ** 2) + 3 * math.sin(x / 60 + ph[2]) * math.sin(y / 45 + ph[3])
+            if i in (0, n) or j in (0, n):
+                z = level - 3  # border sinks under the ground snow plane
+            vs[(i, j)] = bm.verts.new((x * MM, y * MM, z * MM))
+    for i in range(n):
+        for j in range(n):
+            bm.faces.new((vs[(i, j)], vs[(i + 1, j)], vs[(i + 1, j + 1)], vs[(i, j + 1)]))
+    bm.to_mesh(me)
+    bm.free()
+    for f in me.polygons:
+        f.use_smooth = True
+    ob = bpy.data.objects.new(f"snowheap{st['stack_id']}", me)
+    coll.objects.link(ob)
+    ob.data.materials.append(mat)
+    ob.matrix_world = st["stack_mat"] @ Matrix.Translation(Vector((jx, jy, 0)) * MM) @ Matrix.Rotation(rot, 4, "Z")
+    return {"level_mm": round(level), "heap_mm": [round(a) for a in amp], "block_z_mm": [round(zb0), round(zb1)]}
+
+
+def add_shadow_caster(rng, coll, target, sun_dir_xy, dist, sun_elev, z_shadow):
+    """Low wall of uneven boxes (sheds, stacks, vehicles) far behind the photographer, between the low sun
+    and the stacks: its shadow covers the bottom `z_shadow` metres of the stacks (fourth run, base 'shadow').
+    It stands behind the camera, so it is never in view and never between the camera and a stack."""
+    u = Vector((sun_dir_xy.x, sun_dir_xy.y, 0)).normalized()
+    side = Vector((-u.y, u.x, 0))
+    yaw = math.atan2(u.y, u.x) - math.pi / 2
+    m = simple_material("caster", (0.3, 0.3, 0.3), 0.9)
+    x = -12.0
+    while x < 12.0:
+        w = rng.uniform(1.0, 4.0)
+        dd = dist + rng.uniform(-0.3, 0.6)
+        h = max(0.2, z_shadow + rng.uniform(-0.12, 0.2) + dd * math.tan(sun_elev))
+        c = target + u * dd + side * (x + w / 2)
+        ob = add_box("caster", -w / 2 * 1000, w / 2 * 1000, -150, 150, 0, h * 1000, m,
+                     Matrix.Translation(Vector((c.x, c.y, 0))) @ Matrix.Rotation(yaw, 4, "Z"), coll)
+        ob.visible_camera = False
+        x += w
 
 
 def make_stack(rng, n_pallets, origin, yaw, ctx, coll, stack_id, front=True, **kw):
@@ -792,9 +882,10 @@ def project(scene, cam, p):
     return v.x * W, (1 - v.y) * H, v.z
 
 
-def block_visibility(scene, cam, ob, depsgraph, grid=4):
+def block_visibility(scene, cam, ob, depsgraph, grid=4, with_soft=False):
     """Fraction of sample points on the camera-facing SIDE faces of ob (local x/y faces; top and bottom
-    are always covered by boards) that the camera sees, and image bbox of the visible points."""
+    are always covered by boards) that the camera sees, and image bbox of the visible points.
+    with_soft: also the fraction hidden by snow (objects named 'snow*': ground snow, heaps, caps)."""
     cam_loc = cam.matrix_world.translation
     W = scene.render.resolution_x
     H = scene.render.resolution_y
@@ -806,7 +897,7 @@ def block_visibility(scene, cam, ob, depsgraph, grid=4):
 
     def to_local(u):
         return Vector((mid[i] + 2 * u[i] * half[i] for i in range(3)))
-    tot = vis = 0
+    tot = vis = soft = 0
     xs, ys = [], []
     N3 = M.to_3x3().inverted().transposed()
     for axis in (0, 1):
@@ -837,6 +928,12 @@ def block_visibility(scene, cam, ob, depsgraph, grid=4):
                         vis += 1
                         xs.append(u)
                         ys.append(v)
+                    elif hit and hob.name.startswith("snow"):
+                        soft += 1
+    if with_soft:
+        if tot == 0 or vis == 0:
+            return 0.0, None, (soft / tot if tot else 0.0)
+        return vis / tot, (min(xs), min(ys), max(xs), max(ys)), soft / tot
     if tot == 0 or vis == 0:
         return 0.0, None
     return vis / tot, (min(xs), min(ys), max(xs), max(ys))
@@ -883,10 +980,83 @@ def stack_pixel_visibility(scene, cam, depsgraph, box, names, nx=18, ny=26):
     return hits / tot, (max(x0, min(xs) - gx), max(y0, min(ys) - gy), min(x1, max(xs) + gx), min(y1, max(ys) + gy))
 
 
+def _pixel_ray(scene, cam, depsgraph, frame, u, v):
+    """Ray through pixel (u, v); frame = world corners of the camera's view frame."""
+    W, H = scene.render.resolution_x, scene.render.resolution_y
+    tr, br, bl, tl = frame
+    p = tl.lerp(tr, u / W).lerp(bl.lerp(br, u / W), v / H)
+    cam_loc = cam.matrix_world.translation
+    return scene.ray_cast(depsgraph, cam_loc, (p - cam_loc).normalized(), distance=200)
+
+
+def refine_box(scene, cam, depsgraph, names, box, cell, n_lines=20, step=1.5):
+    """Tighten the coarse grid box (fourth run, `fine`): every edge is scanned from outside inwards in a band
+    of +-1.5 grid cells around it, with rays every `step` px along `n_lines` lines; the edge moves to the
+    outermost pixel that hits the stack. The coarse box is the hit bbox grown by one cell and clipped to
+    the stack's projected bbox, so the true edge lies inside the band."""
+    W, H = scene.render.resolution_x, scene.render.resolution_y
+    x0, y0, x1, y1 = box
+    gx, gy = cell
+    out = list(box)
+    frame = [cam.matrix_world @ c for c in cam.data.view_frame(scene=scene)]
+    for edge in range(4):  # 0 left, 1 top, 2 right, 3 bottom
+        horiz = edge in (0, 2)
+        g, size = (gx, W) if horiz else (gy, H)
+        e = box[edge]
+        if edge in (0, 1):  # scan upwards in t
+            t0, t1, dt = max(0.25, e - 1.5 * g), e + 1.5 * g, step
+        else:
+            t0, t1, dt = min(size - 0.25, e + 1.5 * g), e - 1.5 * g, -step
+        a0, a1 = (y0, y1) if horiz else (x0, x1)
+        best = None
+        for k in range(n_lines):
+            a = a0 + (k + 0.5) / n_lines * (a1 - a0)
+            t = t0
+            while (t <= t1) if dt > 0 else (t >= t1):
+                hit, loc, nrm, idx, hob, _ = _pixel_ray(scene, cam, depsgraph, frame, *((t, a) if horiz else (a, t)))
+                if hit and hob.name in names:
+                    if best is None or (t < best if dt > 0 else t > best):
+                        best = t
+                    break
+                t += dt
+        if best is not None:
+            out[edge] = best - 0.5 * dt
+    return [max(0.0, out[0]), max(0.0, out[1]), min(float(W), out[2]), min(float(H), out[3])]
+
+
+def amodal_bottom(scene, cam, depsgraph, st, names, box):
+    """Bottom of a stack whose base is hidden by something in front of it (a neighbour stack in a van,
+    clutter): the box is extended down to the projected floor contact of the bottom pallet when the
+    rays to those points hit another object first. Snow does not count (snow hides the base for real:
+    the box ends at the snow line). Returns the new bottom edge or None."""
+    W, H = scene.render.resolution_x, scene.render.resolution_y
+    cam_loc = cam.matrix_world.translation
+    base = [ob for ob in st["objects"] if ob.name.startswith(f"s{st['stack_id']}p0_")]
+    best = None
+    for ob in base:
+        cs = [ob.matrix_world @ Vector(c) for c in ob.bound_box]
+        zmin = min(c.z for c in cs)
+        for c in cs:
+            if c.z > zmin + 0.03:
+                continue
+            u, v, d = project(scene, cam, c)
+            if d <= 0 or not (box[0] <= u <= box[2]) or v <= box[3] or v > H:
+                continue
+            dvec = c - cam_loc
+            hit, loc, nrm, idx, hob, _ = scene.ray_cast(depsgraph, cam_loc, dvec.normalized(), distance=dvec.length - 0.01)
+            if hit and hob.name not in names and not hob.name.startswith("snow") and hob.name != "ground":
+                best = v if best is None else max(best, v)
+    return None if best is None else min(float(H), best)
+
+
 KEEP_CUT_EDGE_BLOCKS = 4  # same rule as postprocess.py --keep-cut
 
 
-def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
+def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3, fine=False):
+    """fine (fourth run): exact stack box edges (refine_box), the box reaches the floor when the base is
+    hidden by a neighbour (amodal_bottom), blocks of the two lowest pallets that are partly under snow are
+    labelled when >= 10% of their sides is visible and visible + snow-covered >= min_vis, and among edge
+    columns with the same block count the one nearest to the camera is taken."""
     depsgraph = bpy.context.evaluated_depsgraph_get()
     W = scene.render.resolution_x
     H = scene.render.resolution_y
@@ -925,9 +1095,15 @@ def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
                     continue
                 if (full[2] - full[0]) < min_block_w * 0.8 or (full[3] - full[1]) < min_block_h * 0.8:
                     continue
-                frac, vb = block_visibility(scene, cam, ob, depsgraph)
-                if vb is None or frac < min_vis:
-                    continue
+                soft = 0.0
+                if fine and pal["index"] <= 1:  # lowest pallets: snow may cover part of the block
+                    frac, vb, soft = block_visibility(scene, cam, ob, depsgraph, with_soft=True)
+                    if vb is None or not (frac >= min_vis or (frac >= 0.1 and frac + soft >= min_vis)):
+                        continue
+                else:
+                    frac, vb = block_visibility(scene, cam, ob, depsgraph)
+                    if vb is None or frac < min_vis:
+                        continue
                 gx = (full[2] - full[0]) / 8
                 gy = (full[3] - full[1]) / 8
                 b = (max(full[0], vb[0] - gx), max(full[1], vb[1] - gy), min(full[2], vb[2] + gx), min(full[3], vb[3] + gy))
@@ -936,12 +1112,18 @@ def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
                     continue
                 blocks.append({"pallet": pal["index"], "ix": ix, "iy": iy, "box": [round(v, 1) for v in b],
                                "vis": round(frac, 2)})
+                if soft >= 0.05:
+                    blocks[-1]["snow"] = round(soft, 2)
+                if fine:
+                    blocks[-1]["dist"] = round((ob.matrix_world.translation - cam_loc).length, 3)
         # one-edge subset (label design b): the corner column with the most visible blocks
         best = None
         for cx in (0, 2):
             for cy in (0, 2):
                 col = [k for k, b in enumerate(blocks) if b["ix"] == cx and b["iy"] == cy]
                 score = (len(col), sum(blocks[k]["vis"] for k in col))
+                if fine and col:  # same count: the column nearest to the camera (manual labelling rule)
+                    score = (len(col), -sum(blocks[k]["dist"] for k in col) / len(col))
                 if best is None or score > best[0]:
                     best = (score, (cx, cy), col)
         n_vis_blocks = len(blocks)
@@ -959,7 +1141,18 @@ def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
             # a stack standing behind another one (truck interiors): labelled only when more than half of
             # its edge is visible; a mostly hidden stack gets no label at all (it cannot be counted)
             keep = keep and edge_vis > 0.5 and len(eb) >= 3
-        sbox = [round(v, 1) for v in (vbox if vbox else (cx0, cy0, cx1, cy1))]
+        box = list(vbox if vbox else (cx0, cy0, cx1, cy1))
+        amodal = 0.0
+        if fine and vbox:
+            box = refine_box(scene, cam, depsgraph, names, box, ((cx1 - cx0) / 18, (cy1 - cy0) / 26))
+            for k in best[2]:  # the box holds every labelled edge block
+                b = blocks[k]["box"]
+                box = [min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])]
+            yb = amodal_bottom(scene, cam, depsgraph, st, names, box)
+            if yb is not None and yb > box[3]:
+                amodal = yb - box[3]
+                box[3] = yb
+        sbox = [round(v, 1) for v in box]
         out.append({
             "stack_id": st["stack_id"], "n_pallets": st["n_pallets"], "single_top": st["single_top"],
             "orientation": orientation, "cos_face": round(cosx, 3), "short_share": round(short_share, 3),
@@ -972,6 +1165,7 @@ def label_scene(scene, cam, stacks, min_block_w=8, min_block_h=6, min_vis=0.3):
             "role": st.get("role", "front"), "layout": st.get("layout"), "layers": st.get("layers"),
             "untidy": st.get("untidy"), "crooked": st.get("crooked"), "pallet_size": st.get("pallet_size"),
             "variants": st.get("variants"), "defects": st.get("defects"),
+            "amodal_bottom_px": round(amodal, 1), "snow_base": st.get("snow_base"),
         })
     return out
 
@@ -981,23 +1175,26 @@ def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def setup_world(rng, scene, p_sun=0.55):
+def setup_world(rng, scene, p_sun=0.55, mode="", handles=None):
+    """mode (fourth run): 'sun_low' = sun 5-14 degrees high with a weak sky fill (deep shadows; the sun is
+    turned towards the camera's back later, see make_scene); 'overcast' = no sun. handles: filled with the
+    sky node and sun object so that the sun can be re-aimed."""
     world = bpy.data.worlds.new("w")
     scene.world = world
     world.use_nodes = True
     nt = world.node_tree
     bg = nt.nodes["Background"]
-    sunny = rng.random() < p_sun
+    sunny = rng.random() < p_sun if not mode else mode == "sun_low"
     if sunny:
         sky = nt.nodes.new("ShaderNodeTexSky")
         sky.sky_type = "NISHITA"
-        sky.sun_elevation = math.radians(rng.uniform(6, 55))
+        sky.sun_elevation = math.radians(rng.uniform(6, 55) if mode != "sun_low" else rng.uniform(5, 14))
         sky.sun_rotation = rng.uniform(0, 2 * math.pi)
         sky.sun_intensity = rng.uniform(0.3, 1.0)
         sky.air_density = rng.uniform(0.5, 2)
         sky.dust_density = rng.uniform(0.5, 4)
         nt.links.new(sky.outputs[0], bg.inputs[0])
-        bg.inputs[1].default_value = rng.uniform(0.08, 0.35)  # low sky fill = deep shadows
+        bg.inputs[1].default_value = rng.uniform(0.08, 0.35) if mode != "sun_low" else rng.uniform(0.06, 0.18)
         sun_elev, sun_rot = sky.sun_elevation, sky.sun_rotation
     else:
         g = rng.uniform(0.6, 0.9)
@@ -1010,16 +1207,21 @@ def setup_world(rng, scene, p_sun=0.55):
         so = bpy.data.objects.new("sun", sd)
         scene.collection.objects.link(so)
         so.rotation_euler = Euler((math.pi / 2 - sun_elev, 0, sun_rot + math.pi / 2), "XYZ")
+        if handles is not None:
+            handles.update(sky=sky, sun=so, elev=sun_elev)
     return {"sunny": sunny}
 
 
-def add_ground(rng, scene, coll, kind):
+def add_ground(rng, scene, coll, kind, z=0.0, name="ground"):
+    """z > 0 (fourth run, base 'snow'): the snow surface lies above the stack floor and buries the bottom
+    few centimetres of every stack; such a plane is named 'snowground' (a soft occluder for labels)."""
     me = bpy.data.meshes.new("ground")
     bm = bmesh.new()
     bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=150)
     bm.to_mesh(me)
     bm.free()
-    ob = bpy.data.objects.new("ground", me)
+    ob = bpy.data.objects.new(name, me)
+    ob.location.z = z
     coll.objects.link(ob)
     if kind == "snow":
         m = simple_material("g", (0.7, 0.72, 0.76), 0.6, noise_scale=rng.uniform(1, 8), noise_amt=0.15)
@@ -1031,6 +1233,10 @@ def add_ground(rng, scene, coll, kind):
                             noise_scale=rng.uniform(3, 25), noise_amt=0.6)
     elif kind == "sand":
         m = simple_material("g", (0.6, 0.5, 0.38), 0.95, noise_scale=rng.uniform(2, 20), noise_amt=0.3)
+    elif kind == "mud":  # dark wet soil (fourth run, base 'shadow')
+        g = rng.uniform(0.04, 0.1)
+        m = simple_material("g", (g * 1.2, g, g * 0.8), rng.uniform(0.5, 0.85), noise_scale=rng.uniform(2, 20),
+                            noise_amt=0.45)
     else:
         m = simple_material("g", (rng.uniform(0.2, 0.35), rng.uniform(0.17, 0.27), rng.uniform(0.12, 0.18)), 0.95,
                             noise_scale=rng.uniform(1, 15), noise_amt=0.5)
@@ -1181,7 +1387,12 @@ SCENE_MIX = {
     "v2": {"single": 2, "corner": 3, "row": 3, "yard": 3, "truck": 2},
     # third run: more long-side views, truck/van interiors from the open back, close corner phone shots
     "v3": {"truck_back": 30, "close": 25, "long": 13, "corner": 8, "row": 9, "yard": 10, "single": 5},
+    # fourth run: groups. plain = a v3 scene (kind drawn from the v3 mix) with v3 pallets; base = an outdoor
+    # v3 scene whose stack bases are in snow or deep shadow; angled = a yard row seen at a strong angle;
+    # van_hidden = truck_back in a van where a low stack hides part of the bottom of a set-back one
+    "v4": {"plain": 45, "base": 30, "angled": 13, "van_hidden": 12},
 }
+BASE_KINDS = {"close": 35, "row": 20, "yard": 20, "corner": 15, "single": 10}
 
 
 def count_v3(rng):
@@ -1205,16 +1416,19 @@ def count_v2(rng):
     return rng.randint(4, 28)
 
 
-def truck_back_scene(rng, ctx, coll):
+def truck_back_scene(rng, ctx, coll, hidden=False, fit_depth=False):
     """Inside a truck or small van body seen from its open back: a front row of two stacks side by side
     (one shows its short face, the other its long face) or one stack, sometimes further stacks behind
     (mostly hidden: labelled only when more than half of their edge is visible). Van: roof just above
-    the tallest stack (a van loaded to the roof holds about 23)."""
-    van = rng.random() < 0.5
+    the tallest stack (a van loaded to the roof holds about 23).
+    hidden (fourth run, kind 'van_hidden'): a van with a low stack (5-16) near the door in one lane and a
+    full stack set back by 0.35-1.3 m in the other lane; the camera stands on the low stack's side, so the
+    low stack hides part of the bottom layers of the set-back one."""
+    van = hidden or rng.random() < 0.5
     tyaw = rng.uniform(-0.08, 0.08)
     fl = rng.uniform(0.75, 1.05) if van else rng.uniform(1.0, 1.3)
     full = (lambda: rng.choice([21, 22, 23, 23, 23, 24])) if van else (lambda: rng.choice([25, 25, 25, 24, 23, 22, 20]))
-    n_front = 2 if rng.random() < 0.8 else 1
+    n_front = 2 if (hidden or rng.random() < 0.8) else 1
     views = ["face", "long"]
     rng.shuffle(views)
     views = views[:n_front]
@@ -1242,9 +1456,15 @@ def truck_back_scene(rng, ctx, coll):
         slots = [(v, -cx)]
     sid = 0
     y_front_end = 0.0
-    for v, cx in slots:
+    occ = rng.randrange(len(slots)) if hidden else None  # lane of the low stack near the door
+    occ_x = None
+    for li, (v, cx) in enumerate(slots):
         n = full() if rng.random() < 0.55 else rng.randint(6, full())
         gap = rng.uniform(0.03, 0.5)
+        if hidden and li == occ:
+            n, gap, occ_x = rng.randint(5, 16), rng.uniform(0.03, 0.3), cx
+        elif hidden:
+            n, gap = full(), rng.uniform(0.35, 1.3)
         yc = gap + dep[v] / 2
         y_front_end = max(y_front_end, gap + dep[v])
         if v == "long":  # 1200 face looks out of the truck; nesting shift goes inwards
@@ -1258,7 +1478,7 @@ def truck_back_scene(rng, ctx, coll):
         front.append(st)
         sid += 1
     # further stacks behind the front row (often taller), the trader knows them from loading
-    n_behind = rng.choices([0, 1, 2], weights=[0.3, 0.45, 0.25])[0]
+    n_behind = rng.choices([0, 1, 2], weights=[0.3, 0.45, 0.25])[0] if not hidden else rng.choice([0, 0, 1])
     free_x = [-width / 2 + c + 0.6 + ew / 2, width / 2 - c - 0.6 - ew / 2]
     rng.shuffle(free_x)
     for k in range(n_behind):
@@ -1275,13 +1495,172 @@ def truck_back_scene(rng, ctx, coll):
         st["role"] = "behind"
         stacks.append(st)
         behind.append(st)
+    if fit_depth:  # fourth run: the body is deep enough for every stack (a stack behind the front row of
+        depth = max(depth, y_front_end + (1.6 if behind else 0.3))  # a short van stuck out of its front wall)
     hmax = max(st["height_mm"] for st in stacks) * MM
     height = hmax + (rng.uniform(0.03, 0.2) if van else rng.uniform(0.12, 0.5))
     if not van:
         height = max(height, rng.uniform(2.3, 2.7))
     TM, fl = add_truck(rng, coll, (0, 0, 0), tyaw, width=width, height=height, depth=depth, fl=fl, van=van)
     return {"van": van, "front": front, "behind": behind, "stacks": stacks, "TM": TM, "fl": fl, "tyaw": tyaw, "wide": wide,
-            "width": width, "height": height, "hmax": hmax}
+            "width": width, "height": height, "hmax": hmax, "occ_x": occ_x}
+
+
+def add_cyl(name, r, length, mat, M, coll, seg=16):
+    """Cylinder of radius r and length `length` (m) along local x, centred at M's origin."""
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, segments=seg, radius1=r, radius2=r, depth=length)
+    bm.to_mesh(me)
+    bm.free()
+    for f in me.polygons:
+        f.use_smooth = True
+    ob = bpy.data.objects.new(name, me)
+    coll.objects.link(ob)
+    ob.data.materials.append(mat)
+    ob.matrix_world = M @ Matrix.Rotation(math.pi / 2, 4, "Y")
+    return ob
+
+
+CARDBOARD = [(0.55, 0.4, 0.25), (0.6, 0.45, 0.3), (0.5, 0.36, 0.22), (0.7, 0.6, 0.45)]
+
+
+def add_distractors(rng, coll, ctx, centre, normal, row_dir, n_groups, spread=1.0):
+    """Block-like things that are NOT pallets (negative scenes): plank stacks, loose boards, cardboard boxes,
+    bricks (loose and stacked), slatted wooden crates, concrete blocks. Returns the list of item kinds."""
+    woods = ctx["woods"]
+    kinds = []
+    for g in range(n_groups):
+        kind = rng.choices(["planks", "boards", "cardboard", "bricks", "crate", "concrete"],
+                           weights=[3, 2, 3, 2, 3, 1])[0]
+        pos = centre + row_dir * rng.uniform(-2.0, 2.0) * spread + normal * rng.uniform(-1.0, 1.5) * spread
+        M = Matrix.Translation(Vector((pos.x, pos.y, centre.z))) @ Matrix.Rotation(rng.uniform(0, 6.3), 4, "Z")
+        if kind == "planks":  # stack of sawn planks with spacer sticks: rows of end faces like blocks
+            L, w, t = rng.uniform(1.0, 3.0), rng.uniform(80, 200), rng.uniform(20, 50)
+            n_wide, n_high = rng.randint(3, 8), rng.randint(3, 14)
+            mat = rng.choice(woods)
+            z = 0.0
+            for j in range(n_high):
+                for i in range(n_wide):
+                    y0 = i * (w + rng.uniform(5, 40))
+                    add_box("plank", -L * 500, L * 500, y0, y0 + w, z, z + t, mat, M, coll)
+                if rng.random() < 0.6:  # spacer sticks
+                    for x in (-L * 400, 0, L * 400):
+                        add_box("stick", x - 25, x + 25, 0, n_wide * (w + 20), z + t, z + t + 25, mat, M, coll)
+                    z += 25
+                z += t
+        elif kind == "boards":
+            for k in range(rng.randint(3, 10)):
+                L = rng.uniform(300, 1300)
+                Mk = M @ Matrix.Translation(Vector((rng.uniform(-0.6, 0.6), rng.uniform(-0.6, 0.6), 0))) \
+                    @ Matrix.Rotation(rng.uniform(0, 6.3), 4, "Z") @ Matrix.Rotation(math.radians(rng.choice([0, 0, 70])), 4, "X")
+                add_box("board", -L / 2, L / 2, -60, 60, 0, rng.uniform(18, 25), rng.choice(woods), Mk, coll)
+        elif kind == "cardboard":
+            n = rng.randint(1, 9)
+            mat = simple_material("cb", rng.choice(CARDBOARD), 0.85, noise_scale=30, noise_amt=0.1)
+            tape = simple_material("tape", rng.choice([(0.7, 0.6, 0.4), (0.8, 0.8, 0.8), (0.1, 0.2, 0.6)]), 0.4)
+            sx, sy, sz = rng.uniform(250, 600), rng.uniform(200, 500), rng.uniform(150, 450)
+            cols = rng.randint(1, 3)
+            for k in range(n):
+                i, j = k % cols, k // cols
+                Mk = M @ Matrix.Translation(Vector((i * sx * MM * 1.02, 0, j * sz * MM))) @ Matrix.Rotation(rng.gauss(0, 0.05), 4, "Z")
+                add_box("box", 0, sx, 0, sy, 0, sz, mat, Mk, coll)
+                add_box("tape", -2, sx + 2, sy / 2 - 25, sy / 2 + 25, sz, sz + 1.5, tape, Mk, coll)
+        elif kind == "bricks":
+            mat = simple_material("brick", rng.choice([(0.55, 0.2, 0.12), (0.6, 0.3, 0.2), (0.75, 0.7, 0.6)]), 0.9,
+                                  noise_scale=40, noise_amt=0.3)
+            stacked = rng.random() < 0.6
+            for k in range(rng.randint(6, 40)):
+                if stacked:
+                    i, j, l = k % 4, (k // 4) % 3, k // 12
+                    Mk = M @ Matrix.Translation(Vector((i * 0.255, j * 0.125, l * 0.068)))
+                else:
+                    Mk = M @ Matrix.Translation(Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), 0))) \
+                        @ Matrix.Rotation(rng.uniform(0, 6.3), 4, "Z")
+                add_box("brick", 0, 250, 0, 120, 0, 65, mat, Mk, coll)
+        elif kind == "crate":  # slatted wooden crates, sometimes stacked
+            mat = rng.choice(woods)
+            sx, sy, sz = rng.uniform(400, 800), rng.uniform(300, 600), rng.uniform(250, 500)
+            for l in range(rng.randint(1, 4)):
+                Ml = M @ Matrix.Translation(Vector((0, 0, l * (sz + 5) * MM))) @ Matrix.Rotation(rng.gauss(0, 0.06), 4, "Z")
+                n_sl = rng.randint(2, 4)
+                for s in range(n_sl):
+                    z0 = s * sz / n_sl
+                    z1 = z0 + sz / n_sl * 0.6
+                    add_box("slat", 0, sx, 0, 15, z0, z1, mat, Ml, coll)
+                    add_box("slat", 0, sx, sy - 15, sy, z0, z1, mat, Ml, coll)
+                    add_box("slat", 0, 15, 0, sy, z0, z1, mat, Ml, coll)
+                    add_box("slat", sx - 15, sx, 0, sy, z0, z1, mat, Ml, coll)
+                for cx in (0, sx - 45):
+                    for cy in (0, sy - 45):
+                        add_box("post", cx, cx + 45, cy, cy + 45, 0, sz, mat, Ml, coll)
+                add_box("bottom", 0, sx, 0, sy, 0, 12, mat, Ml, coll)
+        else:  # concrete blocks / kerb stones
+            g = rng.uniform(0.4, 0.65)
+            mat = simple_material("conc", (g, g, g * 0.97), 0.9, noise_scale=50, noise_amt=0.2)
+            for k in range(rng.randint(2, 10)):
+                Mk = M @ Matrix.Translation(Vector(((k % 3) * 0.42, (k // 3) * 0.22, 0)))
+                add_box("cblock", 0, 400, 0, 200, 0, 200, mat, Mk, coll)
+        kinds.append(kind)
+    return kinds
+
+
+def table_scene(rng, ctx, coll):
+    """Negative scene: a wooden desk or workbench with small objects (tools, a soldering iron, a mug,
+    small wooden blocks, boxes, papers) in front of a wall, lit by a ceiling lamp and the window sky."""
+    th = rng.uniform(0.72, 0.9)
+    L, D = rng.uniform(1.2, 2.2), rng.uniform(0.6, 0.9)
+    yaw = rng.uniform(0, 6.3)
+    M = Matrix.Translation(Vector((0, 0, 0))) @ Matrix.Rotation(yaw, 4, "Z")
+    top = rng.choice(ctx["woods"]) if rng.random() < 0.8 else simple_material("lam", (0.75, 0.65, 0.5), 0.4,
+                                                                               noise_scale=60, noise_amt=0.15)
+    add_box("table", -L * 500, L * 500, -D * 500, D * 500, th * 1000 - 30, th * 1000, top, M, coll)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            x, y = sx * (L * 500 - 50), sy * (D * 500 - 50)
+            add_box("leg", x - 25, x + 25, y - 25, y + 25, 0, th * 1000 - 30, top, M, coll)
+    wall = simple_material("wall", rng.choice([(0.8, 0.8, 0.78), (0.7, 0.75, 0.8), (0.6, 0.55, 0.5)]), 0.8,
+                           noise_scale=20, noise_amt=0.05)
+    add_box("wall", -4000, 4000, D * 500 + 50, D * 500 + 150, 0, 3000, wall, M, coll)
+    z = th * 1000
+    dark = [simple_material("obj", c, rng.uniform(0.2, 0.6)) for c in
+            [(0.03, 0.03, 0.03), (0.15, 0.15, 0.17), (0.6, 0.1, 0.1), (0.1, 0.3, 0.6), (0.85, 0.85, 0.85), (0.9, 0.75, 0.1)]]
+    metal = simple_material("metal", (0.6, 0.6, 0.62), 0.25)
+    items = []
+    for k in range(rng.randint(4, 14)):
+        x, y = rng.uniform(-L * 450, L * 450), rng.uniform(-D * 420, D * 420)
+        Mk = M @ Matrix.Translation(Vector((x, y, z)) * MM) @ Matrix.Rotation(rng.uniform(0, 6.3), 4, "Z")
+        it = rng.choice(["iron", "mug", "woodblock", "box", "paper", "tool", "woodblock"])
+        if it == "iron":  # soldering iron: handle + thin metal tip, and a stand
+            add_cyl("handle", 0.012, 0.12, rng.choice(dark), Mk @ Matrix.Translation(Vector((0, 0, 0.012))), coll)
+            add_cyl("tip", 0.003, 0.09, metal, Mk @ Matrix.Translation(Vector((0.105, 0, 0.012))), coll)
+            add_box("stand", -40, 40, 40, 110, 0, 25, rng.choice(dark), Mk, coll)
+        elif it == "mug":
+            ob = add_cyl("mug", 0.04, 0.1, rng.choice(dark), Mk @ Matrix.Translation(Vector((0, 0, 0.05))), coll)
+            ob.rotation_euler = (0, 0, 0)
+            ob.location = (Mk @ Vector((0, 0, 0.05)))
+        elif it == "woodblock":  # small wooden blocks / offcuts: shaped like pallet blocks, but no pallet
+            s = rng.uniform(30, 120)
+            for j in range(rng.randint(1, 4)):
+                add_box("wblock", 0, s * rng.uniform(1, 1.6), 0, s, j * s * 0.8, (j + 1) * s * 0.8, rng.choice(ctx["woods"]),
+                        Mk @ Matrix.Translation(Vector((j * 0.01, 0, 0))), coll)
+        elif it == "box":
+            add_box("sbox", 0, rng.uniform(60, 250), 0, rng.uniform(50, 200), 0, rng.uniform(20, 120),
+                    rng.choice(dark + [simple_material("cb", rng.choice(CARDBOARD), 0.85)]), Mk, coll)
+        elif it == "paper":
+            add_box("paper", 0, 297, 0, 210, 0, 0.5, dark[4], Mk, coll)
+        else:  # pliers / screwdriver-like
+            add_cyl("tool", 0.008, rng.uniform(0.12, 0.25), rng.choice(dark), Mk @ Matrix.Translation(Vector((0, 0, 0.008))), coll)
+        items.append(it)
+    lamp = bpy.data.lights.new("lamp", "AREA")
+    lamp.size = rng.uniform(0.3, 1.2)
+    lamp.energy = rng.uniform(8, 50)
+    lo = bpy.data.objects.new("lamp", lamp)
+    coll.objects.link(lo)
+    lo.location = M @ Vector((rng.uniform(-0.5, 0.5), rng.uniform(-0.6, 0.2), th + rng.uniform(1.0, 1.8)))
+    centre = M @ Vector((rng.uniform(-0.2, 0.2), rng.uniform(-0.1, 0.1), th))
+    to_cam = M.to_3x3() @ Vector((0, -1, 0))
+    return centre, to_cam, th, items
 
 
 def make_scene(rng, idx, args, wood_imgs, bg_imgs):
@@ -1290,19 +1669,47 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
     coll = scene.collection
     mix = SCENE_MIX[args.mix]
     kind = rng.choices(list(mix), weights=list(mix.values()))[0]
-    if args.kind:
-        kind = args.kind
-    v3 = args.mix == "v3"
+    group, base, psrc = kind, "", args.pallet_source
+    if args.mix == "v4":
+        if group == "plain":
+            kind = rng.choices(list(SCENE_MIX["v3"]), weights=list(SCENE_MIX["v3"].values()))[0]
+        elif group == "base":
+            kind = rng.choices(list(BASE_KINDS), weights=list(BASE_KINDS.values()))[0]
+            base = rng.choice(["snow", "shadow"])
+        if psrc == "auto":
+            psrc = "v3" if group == "plain" or rng.random() < args.p_v3 else "v2"
+    elif psrc == "auto":
+        psrc = "v3"
+    if args.kind:  # forced kind: the base variant only from --base
+        kind, group, base = args.kind, "forced", ""
+    if args.base:
+        base = args.base
+    v3 = args.mix in ("v3", "v4")
+    fine = args.mix == "v4" or args.fine
     if kind == "close":
         ground = rng.choice(["dirt", "dirt", "grass", "grass", "snow", "snow", "asphalt"])
     elif v3:
         ground = rng.choice(["dirt", "dirt", "grass", "snow", "snow", "asphalt", "sand"])
     else:
         ground = rng.choice(["dirt", "dirt", "snow", "snow", "asphalt", "sand"])
-    in_truck = kind in ("truck", "truck_back")
-    light = setup_world(rng, scene, p_sun=0.3 if ground == "snow" else 0.55)
+    in_truck = kind in ("truck", "truck_back", "van_hidden")
+    if in_truck:
+        base = ""
+    light_mode, snow_level = "", 0.0
+    if base == "snow":
+        ground = "snow"
+        snow_level = rng.uniform(30, 80)  # mm of snow on the ground: buries the bottom of every stack
+        light_mode = "sun_low" if rng.random() < 0.3 else ""
+    elif base == "shadow":
+        ground = rng.choice(["mud", "mud", "asphalt", "dirt", "snow"])
+        light_mode = "sun_low" if rng.random() < 0.65 else "overcast"
+    handles = {}
+    light = setup_world(rng, scene, p_sun=0.3 if ground == "snow" else 0.55, mode=light_mode, handles=handles)
     if not in_truck or rng.random() < 0.9:
-        add_ground(rng, scene, coll, "asphalt" if in_truck and rng.random() < 0.6 else ground)
+        if snow_level:
+            add_ground(rng, scene, coll, ground, z=snow_level * MM, name="snowground")
+        else:
+            add_ground(rng, scene, coll, "asphalt" if in_truck and rng.random() < 0.6 else ground)
     snow = ground == "snow" and not in_truck
     # wood materials for this scene: a mix of fresh, brown, grey and dark tones
     tones = []
@@ -1318,15 +1725,17 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         "p_crude": rng.choice([0.3, 0.6, 0.8, 1.0]),
         "layout_mode": "" if v3 else "pairs", "p_untidy": 0.25 if v3 else 0.0,
     }
-    if args.pallet_source in ("v2", "v3"):
-        ctx["v2_lib"], ctx["v2_palette"] = build_v2_library(rng, n=args.asset_lib_size, snow=snow,
-                                                            version=args.pallet_source)
-        if args.pallet_source == "v3":
-            ctx["one_size"], ctx["p_wide"] = True, args.p_wide
-    if args.pallet_source in ("asset", "mix"):
-        ctx["asset_lib"] = build_asset_library(rng, n=args.asset_lib_size, snow=snow)
-        ctx["p_asset"] = 1.0 if args.pallet_source == "asset" else 0.6
-    if args.pallet_source == "asset":
+    lib_size = args.asset_lib_size or {"v2": 14, "v3": 16}.get(psrc, 4)
+    if kind == "negative":
+        psrc = "none"  # no pallets at all in a negative scene
+    if psrc in ("v2", "v3"):
+        ctx["v2_lib"], ctx["v2_palette"] = build_v2_library(rng, n=lib_size, snow=snow, version=psrc)
+        if psrc == "v3":
+            ctx["one_size"], ctx["p_wide"], ctx["p_rot_stack"] = True, args.p_wide, args.rot_block_stacks
+    if psrc in ("asset", "mix"):
+        ctx["asset_lib"] = build_asset_library(rng, n=lib_size, snow=snow)
+        ctx["p_asset"] = 1.0 if psrc == "asset" else 0.6
+    if psrc == "asset":
         ctx["p_crude"] = 0.0
     def count():
         return (count_v3 if v3 else count_v2)(rng)
@@ -1337,22 +1746,73 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
     fixed_d = None  # camera distance given directly (m from the target) instead of solved for a framing
     lens = None
     roll = 0.025
-    if kind == "truck_back":
-        tb = truck_back_scene(rng, ctx, coll)
+    if kind in ("truck_back", "van_hidden"):
+        tb = truck_back_scene(rng, ctx, coll, hidden=kind == "van_hidden", fit_depth=args.mix == "v4")
         stacks, front, behind = tb["stacks"], tb["front"], tb["behind"]
         TM, fl, tyaw = tb["TM"], tb["fl"], tb["tyaw"]
         fh = max(st["height_mm"] for st in front) * MM
         target = TM @ Vector((rng.uniform(-0.35, 0.35), 0.5, fl + fh * rng.uniform(0.35, 0.65)))
         az = rng.uniform(-0.4, 0.4)
+        if tb["occ_x"] is not None:  # stand on the low stack's side and look past it at the set-back stack
+            sgn = 1 if tb["occ_x"] > 0 else -1
+            az = sgn * rng.uniform(0.15, 0.45)
+            target = TM @ Vector((-sgn * rng.uniform(0.0, 0.5), 0.8, fl + fh * rng.uniform(0.3, 0.55)))
         cam_dir = Matrix.Rotation(tyaw + az, 3, "Z") @ Vector((0, 1, 0))
         # phone held by someone standing on the ground, sometimes on the bumper / in the doorway
         cam_h = max(rng.uniform(1.3, 1.9), fl + 0.3) if rng.random() < 0.8 else fl + rng.uniform(1.2, 1.6)
+        if tb["occ_x"] is not None:
+            cam_h = max(rng.uniform(1.3, 1.8), fl + 0.3)
         door = rng.uniform(0.5, 3.0)  # camera distance to the open back
+        if tb["occ_x"] is not None:  # far enough back to see both lanes and the hidden part
+            door = rng.uniform(1.5, 3.2)
         fixed_d = door + 0.5
         if door < 1.4 and rng.random() < 0.7:
             lens = rng.uniform(13, 16)  # ultra-wide when standing close
         roll = 0.04
         n_clutter = 0
+    elif kind == "negative":
+        # negative scene (no pallets, empty labels): an empty yard / truck body with block-like distractors,
+        # or a wooden table with small objects
+        neg_variant = rng.choices(["yard", "truck", "table"], weights=[5, 2, 3])[0]
+        n_clutter = 0
+        roll = 0.04
+        if neg_variant == "table":
+            centre, to_cam, th, neg_items = table_scene(rng, ctx, coll)
+            target = centre.copy()
+            cam_dir = -(Matrix.Rotation(rng.uniform(-0.6, 0.6), 3, "Z") @ to_cam)
+            cam_h = th + rng.uniform(0.3, 0.75)
+            fixed_d = rng.uniform(0.5, 1.3)
+        elif neg_variant == "truck":
+            tyaw = rng.uniform(-0.08, 0.08)
+            van = rng.random() < 0.5
+            tw = rng.uniform(2.05, 2.25) if van else rng.uniform(2.35, 2.48)
+            tht = rng.uniform(1.8, 2.3) if van else rng.uniform(2.3, 2.7)
+            TM, fl = add_truck(rng, coll, (0, 0, 0), tyaw, width=tw, height=tht, depth=rng.uniform(3.0, 7.0),
+                               fl=rng.uniform(0.75, 1.05) if van else rng.uniform(1.0, 1.3), van=van)
+            tb = {"width": tw, "height": tht}
+            neg_items = []
+            if rng.random() < 0.6:  # boards, boxes or crates left in the body
+                c = TM @ Vector((0, rng.uniform(0.8, 2.0), fl))
+                neg_items = add_distractors(rng, coll, ctx, c, TM.to_3x3() @ Vector((0, -1, 0)),
+                                            TM.to_3x3() @ Vector((1, 0, 0)), rng.randint(1, 2), spread=0.35)
+            target = TM @ Vector((rng.uniform(-0.3, 0.3), 0.8, fl + rng.uniform(0.4, 1.2)))
+            cam_dir = Matrix.Rotation(tyaw + rng.uniform(-0.4, 0.4), 3, "Z") @ Vector((0, 1, 0))
+            cam_h = max(rng.uniform(1.3, 1.9), fl + 0.3)
+            fixed_d = rng.uniform(1.0, 3.5)
+        else:
+            base_yaw = rng.uniform(0, 2 * math.pi)
+            row_dir = Vector((math.cos(base_yaw), math.sin(base_yaw), 0))
+            normal = Vector((-math.sin(base_yaw), math.cos(base_yaw), 0))
+            cen = Vector((0, 0, 0))
+            neg_items = add_distractors(rng, coll, ctx, cen, normal, row_dir, rng.choice([0, 1, 2, 3, 4]))
+            if rng.random() < 0.4:
+                add_tarp(rng, coll, cen + normal * rng.uniform(0, 1.5), rng.uniform(1.0, 3.0), rng.uniform(0.8, 2.0), 0.0,
+                         drape=0.0)
+            target = cen.copy()
+            target.z = rng.uniform(0.2, 0.8)
+            cam_dir = Matrix.Rotation(rng.uniform(-1.0, 1.0), 3, "Z") @ (-normal)
+            cam_h = rng.uniform(1.2, 1.8)
+            fixed_d = rng.uniform(2.0, 6.0)
     elif kind == "truck":
         tyaw = rng.uniform(-0.1, 0.1)
         TM, fl = add_truck(rng, coll, (0, 0, 0), tyaw)
@@ -1379,6 +1839,8 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
             n_front = rng.choice([1, 1, 2, 2, 3])
         if kind == "long":
             n_front = rng.choice([1, 1, 2, 2, 3])
+        if kind == "angled":
+            n_front = rng.randint(3, 5)
         base_yaw = rng.uniform(0, 2 * math.pi)
         side_face = rng.random() < 0.5  # which face points along the row front
         if kind == "long":
@@ -1403,7 +1865,7 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         depth = 1.0 if side_face else 1.2
         extent = pos
         # back row: BEHIND the front row (away from the camera), often close behind it
-        if kind == "yard" or rng.random() < (0.6 if kind == "close" else 0.25):
+        if kind == "yard" or rng.random() < {"close": 0.6, "angled": 0.5}.get(kind, 0.25):
             n_back = rng.randint(1, 5)
             bgap = rng.uniform(0.1, 1.5)
             for k in range(n_back):
@@ -1414,7 +1876,7 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
                 stacks.append(bst)
                 if rng.random() < 0.3:  # tarp on a back stack
                     add_tarp(rng, coll, o, 1.4, 1.1, bst["height_mm"] * MM, drape=rng.uniform(0.2, 0.8))
-        p_cl = 1.0 if kind in ("yard", "close") else 0.5
+        p_cl = 1.0 if kind in ("yard", "close") else (0.7 if kind == "angled" else 0.5)
         n_clutter = add_clutter(rng, coll, ctx, cen, normal, row_dir, extent, front) if rng.random() < p_cl else 0
         if kind == "single":
             az = rng.uniform(-0.35, 0.35)
@@ -1422,6 +1884,8 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
             az = rng.choice([-1, 1]) * rng.uniform(0.45, 1.0)
         elif kind == "long":
             az = rng.uniform(-0.3, 0.3)
+        elif kind == "angled":  # row seen at 54-75 degrees off its front: the far stacks get small
+            az = rng.choice([-1, 1]) * rng.uniform(0.95, 1.3)
         else:
             az = rng.choice([-1, 1]) * rng.uniform(0.2, 1.1)
         cam_dir = Matrix.Rotation(az, 3, "Z") @ (-normal)
@@ -1431,6 +1895,13 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
         fill = rng.uniform(0.6, 1.15) if kind in ("single", "corner") else rng.uniform(0.55, 1.05)
         if max(s["height_mm"] for s in front) < 1300:  # low stacks: not photographed from up close
             fill = rng.uniform(0.35, 0.7)
+        if kind == "angled":
+            # aim between the near end of the row and its middle; framing for the whole row
+            near_sgn = 1 if (-cam_dir).dot(row_dir) > 0 else -1
+            target = cen + row_dir * near_sgn * extent * rng.uniform(0.1, 0.35)
+            target.z = rng.uniform(0.35, 0.6) * max(s["height_mm"] for s in front) * MM
+            cam_h = rng.uniform(1.2, 1.8)
+            fill = rng.uniform(0.8, 1.1)
         if kind == "close":
             # portrait phone shot from a corner of the nearest stack at 1.5-4 m, camera 1.2-1.7 m high
             near = front[0] if az > 0 else front[-1]  # az > 0 puts the camera on the side of front[0]
@@ -1440,10 +1911,21 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
             cam_h = rng.uniform(1.2, 1.7)
             fixed_d = rng.uniform(1.5, 4.0) + 0.7
             roll = 0.045
+    snow_heaps = []
+    if snow_level:
+        front_ids = {id(s) for s in front}
+        for st in stacks:
+            if id(st) in front_ids or rng.random() < 0.5:
+                h = add_snow_heap(rng, st, coll, ctx["snow_mat"], snow_level)
+                st["snow_base"] = h
+                if h and id(st) in front_ids:
+                    snow_heaps.append(h)
     # camera: phone main camera (about 26 mm equivalent; sometimes 2x), distance solved for the framing
     W, H = args.res
     if args.res_mix:
         W, H = rng.choices(args.res_mix, weights=args.res_w)[0]
+    if kind == "angled" and args.res_mix and rng.random() < 0.5:  # small far blocks: more pixels
+        W, H = max(args.res_mix, key=lambda r: r[0] * r[1])
     scene.render.resolution_x, scene.render.resolution_y = W, H
     cam_data = bpy.data.cameras.new("cam")
     cam_data.sensor_fit = "VERTICAL"
@@ -1486,8 +1968,26 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
     bpy.context.view_layer.update()
     add_backdrop(rng, coll, pos, target, bg_imgs)
     n_bg = add_proc_background(rng, coll, pos, target) if (v3 and not bg_imgs) else 0
+    shadow = None
+    if light_mode == "sun_low" and handles.get("sun"):
+        # low sun from behind the photographer (within 40 degrees); something far behind the photographer
+        # (sheds, stacks, vehicles; invisible to the camera) shades the bottom 0.15-0.6 m of the stacks
+        to_cam = (pos - target)
+        to_cam.z = 0
+        to_cam.normalize()
+        to_sun = Matrix.Rotation(rng.uniform(-0.7, 0.7), 3, "Z") @ to_cam
+        phi = math.atan2(to_sun.x, -to_sun.y)  # the sun light shines along -(to_sun) with this Z turn
+        elev = handles["elev"]
+        handles["sun"].rotation_euler = Euler((math.pi / 2 - elev, 0, phi), "XYZ")
+        handles["sky"].sun_rotation = (phi - math.pi / 2) % (2 * math.pi)
+        horiz = (pos - target)
+        horiz.z = 0
+        z_sh = rng.uniform(0.15, 0.6)
+        add_shadow_caster(rng, coll, target, to_sun, horiz.length / max(0.3, to_sun.dot(to_cam)) + rng.uniform(1.5, 4.0),
+                          elev, z_sh)
+        shadow = {"z_m": round(z_sh, 2), "sun_elev_deg": round(math.degrees(elev), 1)}
     flash = False
-    if kind == "truck_back":
+    if kind in ("truck_back", "van_hidden") or (kind == "negative" and neg_variant == "truck"):
         # daylight coming in through the open back (sky + ground bounce), sometimes the phone flash
         al = bpy.data.lights.new("door", "AREA")
         al.shape = "RECTANGLE"
@@ -1524,20 +2024,29 @@ def make_scene(rng, idx, args, wood_imgs, bg_imgs):
     scene.view_settings.view_transform = "Standard"
     scene.view_settings.look = "None"
     scene.view_settings.exposure = (rng.uniform(-1.0, 0.0) - (0.3 if light["sunny"] else 0.0)
-                                    - (0.6 if ground == "snow" and kind != "truck_back" else 0.0)
-                                    + (0.2 if kind == "truck_back" else 0.0))
+                                    - (0.6 if ground == "snow" and kind not in ("truck_back", "van_hidden") else 0.0)
+                                    + (0.2 if kind in ("truck_back", "van_hidden") else 0.0))
+    expose_top = base == "shadow"
+    if expose_top:  # phone exposes for the bright upper part of the stacks: the shaded base stays dark
+        scene.view_settings.exposure = (rng.uniform(-0.6, 0.0) if light["sunny"] else rng.uniform(-0.3, 0.3)) \
+            - (0.4 if ground == "snow" else 0.0)
     scene.render.image_settings.file_format = "PNG"
     bpy.context.view_layer.update()
     import time as _t
     t_l = _t.time()
-    labels = label_scene(scene, cam, front + behind)
+    labels = label_scene(scene, cam, front + behind, fine=fine)
     t_l = _t.time() - t_l
     kept = [s for s in labels if s["keep"]]
-    meta = {"kind": kind, "pallet_source": args.pallet_source, "ground": ground, "light": light,
+    meta = {"kind": kind, "group": group if args.mix == "v4" else None, "base": base or None,
+            "negative": ({"variant": neg_variant, "items": neg_items} if kind == "negative" else None),
+            "snow_level_mm": round(snow_level) if snow_level else None, "snow_heaps": snow_heaps or None,
+            "light_mode": light_mode or None, "base_shadow": shadow, "expose_top": expose_top, "fine_labels": fine,
+            "pallet_source": psrc, "ground": ground, "light": light,
             "lens_mm": round(cam_data.lens, 1), "cam_dist_m": round(d, 2), "cam_h_m": round(cam_h, 2),
             "res": [W, H], "stacks": labels, "mix": args.mix, "n_bg_objects": n_bg, "flash": flash,
             "truck": ({"van": tb["van"], "width_m": round(tb["width"], 2), "height_m": round(tb["height"], 2),
-                       "n_behind": len(behind)} if kind == "truck_back" else None), "total_front_row": sum(s["n_pallets"] for s in kept),
+                       "n_behind": len(behind), "hidden_bottom": tb["occ_x"] is not None}
+                      if kind in ("truck_back", "van_hidden") else None), "total_front_row": sum(s["n_pallets"] for s in kept),
             "n_back_stacks": len(stacks) - len(front) - len(behind), "n_clutter": n_clutter, "label_s": round(t_l, 2)}
     return scene, meta
 
@@ -1555,17 +2064,27 @@ def main():
     ap.add_argument("--samples", type=int, default=10)
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--p-wide", type=float, default=0.55, help="v3: share of stacks made of 1200x1000 pallets")
-    ap.add_argument("--pallet-source", choices=["v2", "v3", "own", "asset", "mix"], default="v2",
+    ap.add_argument("--pallet-source", choices=["v2", "v3", "own", "asset", "mix", "auto"], default="v2",
                     help="v2 = assets/pallet_v2.py, ~70%% generic / 30%% EPAL (default); own = procedural box "
                          "pallets of this file (EPAL + crude); asset = assets/eur_pallet.py (v1) EPAL only; "
-                         "mix = v1 EPAL, own EPAL and own crude pallets mixed (the r1 render set)")
+                         "mix = v1 EPAL, own EPAL and own crude pallets mixed (the r1 render set); auto = per "
+                         "scene (with --mix v4: v3 for 'plain' scenes, v3 with --p-v3 otherwise v2 for the rest)")
+    ap.add_argument("--p-v3", type=float, default=0.5, help="--pallet-source auto, --mix v4: share of v3 pallets "
+                                                             "in the base/angled/van_hidden scenes")
+    ap.add_argument("--rot-block-stacks", type=float, default=0.17,
+                    help="v3: share of stacks allowed to use a rotated-block pallet (when the scene library has one)")
+    ap.add_argument("--base", choices=["", "snow", "shadow"], default="",
+                    help="force the stack-base variant (fourth run): snow buries the base, shadow = dark base")
+    ap.add_argument("--fine", action="store_true", help="fourth-run label refinements without --mix v4")
     ap.add_argument("--asset-lib-size", type=int, default=0, help="pallets built per scene (default v2: 14, v1: 4)")
     ap.add_argument("--cam-dist", type=float, default=0.0, help="preview: fixed camera distance (m)")
     ap.add_argument("--cam-h", type=float, default=0.0, help="preview: fixed camera height (m)")
     ap.add_argument("--kind", default="", help="force a scene kind (single/corner/row/yard/truck; v3 also "
-                                                "truck_back/close/long)")
+                                                "truck_back/close/long; v4 also angled/van_hidden)")
     ap.add_argument("--mix", choices=sorted(SCENE_MIX), default="v3",
-                    help="scene mix and stacking: v2 = second run (pure pairs), v3 = third run (default)")
+                    help="scene mix and stacking: v2 = second run (pure pairs), v3 = third run (default), "
+                         "v4 = fourth run (v3 stacking + snow/shadow bases, angled rows, vans with hidden "
+                         "bottoms; exact stack boxes, see label_scene)")
     ap.add_argument("--res-mix", default="", help="per-image random resolution, e.g. 768x1024:0.6,960x1280:0.4")
     ap.add_argument("--no-render", action="store_true", help="labels/meta only (for checking scene logic)")
     args = ap.parse_args(argv)
@@ -1575,8 +2094,6 @@ def main():
         rm = [t.split(":") for t in args.res_mix.split(",")]
         args.res_mix = [tuple(int(v) for v in r[0].split("x")) for r in rm]
         args.res_w = [float(r[1]) if len(r) > 1 else 1.0 for r in rm]
-    if not args.asset_lib_size:
-        args.asset_lib_size = {"v2": 14, "v3": 16}.get(args.pallet_source, 4)
     wood_imgs, bg_imgs = [], []
     if args.assets:
         for sub, lst in (("wood", wood_imgs), ("bg", bg_imgs)):
@@ -1594,7 +2111,7 @@ def main():
             scene.render.threads_mode = "FIXED"
             scene.render.threads = args.threads
         name = f"stack{i:05d}_01"
-        if not any(s["keep"] for s in meta["stacks"]):
+        if not any(s["keep"] for s in meta["stacks"]) and meta["kind"] != "negative":
             print(f"[synth] {name}: no visible front-row stack, skipped")
             continue
         scene.render.filepath = os.path.join(args.out, "raw", name + ".png")

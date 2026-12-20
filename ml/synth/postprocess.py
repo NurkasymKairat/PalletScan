@@ -37,13 +37,15 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
 
 
-def auto_gain(im, rng):
+def auto_gain(im, rng, max_gain=2.2):
     """Phone-like auto exposure: scale the render so its mean luminance lands in a typical phone range
-    (renders of overcast/snow scenes come out too dark, harsh-sun scenes are left as they are)."""
+    (renders of overcast/snow scenes come out too dark, harsh-sun scenes are left as they are).
+    max_gain 1.05 for renders exposed for the bright top of the stacks (fourth run, meta `expose_top`):
+    the shaded base must stay dark."""
     a = np.asarray(im).astype(np.float32)
     lum = float((a @ np.array([0.299, 0.587, 0.114], np.float32)).mean())
     target = rng.uniform(95, 145)
-    gain = min(max(target / max(lum, 1.0), 0.8), 2.2)
+    gain = min(max(target / max(lum, 1.0), 0.8), max_gain)
     if abs(gain - 1) < 0.05:
         return im
     # gain in a gamma-ish way so highlights do not all clip
@@ -51,8 +53,8 @@ def auto_gain(im, rng):
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
 
 
-def degrade(im, rng):
-    im = auto_gain(im, rng)
+def degrade(im, rng, max_gain=2.2):
+    im = auto_gain(im, rng, max_gain)
     im = im.filter(ImageFilter.MedianFilter(3))
     if rng.random() < 0.5:
         im = im.filter(ImageFilter.GaussianBlur(rng.uniform(0.3, 1.2)))
@@ -185,7 +187,7 @@ def main():
         for sub in ("images", "labels"):
             os.makedirs(os.path.join(args.out, split, sub), exist_ok=True)
         if not os.path.exists(out_jpg):  # degradation is deterministic per name: reuse across label designs
-            degrade(im, rng).save(out_jpg, quality=rng.randint(70, 95))
+            degrade(im, rng, 1.05 if meta.get("expose_top") else 2.2).save(out_jpg, quality=rng.randint(70, 95))
         with open(os.path.join(args.out, split, "labels", name + ".txt"), "w") as fh:
             fh.write("\n".join(yolo_lines(boxes, W, H)) + "\n")
         meta["split"] = split
