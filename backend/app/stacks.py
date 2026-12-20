@@ -68,6 +68,8 @@ DEFAULT_PAIR_SHARE = 0.3
 # A block outside every stack box joins the stack above/below it when its centre is within this
 # many block heights of the box (the detector drew the box a layer too short).
 ADOPT_HEIGHTS = 1.2
+# A block up to this many layer steps beyond the end block of a stack still belongs to it.
+NEXT_LAYER_STEPS = 1.5
 # Blocks outside every stack are counted only as a column of at least this many.
 MIN_LOOSE_COLUMN = 4
 # Bottom edges within this share of the reference stack's height = same distance from the camera.
@@ -235,12 +237,40 @@ def edge_count(blocks: Sequence[BoxT], indices: Sequence[int],
                      centres[0], centres[-1])
 
 
+def _next_layer(blocks: Sequence[BoxT], idx: Sequence[int], b: BoxT) -> int:
+    """-1 / 1 when block `b` sits one layer above / below the blocks `idx` of a stack, in line
+    with them; 0 otherwise. Catches the top pallet lying askew, which the stack box often
+    leaves out by more than ADOPT_HEIGHTS block heights."""
+    if len(idx) < 3:
+        return 0
+    order = sorted(idx, key=lambda j: _cy(blocks[j]))
+    height = statistics.median(blocks[j][3] - blocks[j][1] for j in idx)
+    gaps = [g for g in (_cy(blocks[q]) - _cy(blocks[p]) for p, q in zip(order, order[1:]))
+            if g > 0.5 * height]
+    if not gaps:
+        return 0
+    step = statistics.median(gaps)
+    size = b[3] - b[1]
+    if not (0.5 * height <= size <= 2.0 * height):
+        return 0
+    for end, sign in ((order[0], -1), (order[-1], 1)):
+        e = blocks[end]
+        dist = (_cy(b) - _cy(e)) * sign
+        if 0.6 * step <= dist <= NEXT_LAYER_STEPS * step and abs(_cx(b) - _cx(e)) <= e[2] - e[0]:
+            return sign
+    return 0
+
+
 def adopt_blocks(stacks: Sequence[BoxT], blocks: Sequence[BoxT], per_stack: list[list[int]],
                  unassigned: list[int]) -> tuple[list[BoxT], list[int]]:
     """Blocks just above/below a stack box that already has blocks join that stack (in place in
     `per_stack`). Returns the stack boxes grown to include them and the still unassigned blocks."""
     grown = [list(s) for s in stacks]
     left = list(unassigned)
+    # The next-layer rule adds one layer to the blocks the box already held, and never takes
+    # blocks from a loose column: that is another stack standing behind (hidden_stack_reference).
+    base = [list(idx) for idx in per_stack]
+    columns = {j for g in _x_groups(blocks, unassigned) if len(g) >= MIN_LOOSE_COLUMN for j in g}
     changed = True
     while changed:
         changed = False
@@ -254,6 +284,10 @@ def adopt_blocks(stacks: Sequence[BoxT], blocks: Sequence[BoxT], per_stack: list
                     s[3] = max(s[3], b[3])
                 elif cy < s[3] and s[1] - cy <= ADOPT_HEIGHTS * bh:
                     s[1] = min(s[1], b[1])
+                elif j not in columns and _next_layer(blocks, base[i], b) == -1:
+                    s[1] = min(s[1], b[1])
+                elif j not in columns and _next_layer(blocks, base[i], b) == 1:
+                    s[3] = max(s[3], b[3])
                 else:
                     continue
                 per_stack[i].append(j)

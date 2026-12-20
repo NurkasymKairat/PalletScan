@@ -717,3 +717,41 @@ def test_lone_blocks_without_a_stack_are_not_pallets():
     assert sum(lot.included_items([photo]).values()) == 0
     # The classic per-pallet detector (no stacks at all) still counts its detections.
     assert lot.LotPhoto(index=0, detections=[stray]).count == 1
+
+
+def _pair_column(n_pairs, x=100.0, top=200.0, step=100.0, size=60.0):
+    """Blocks of n nested pairs, two per layer side by side, top layer first."""
+    out = []
+    for k in range(n_pairs):
+        y = top + k * step
+        out += [(x, y, x + size, y + size), (x + size + 10, y, x + 2 * size + 10, y + size)]
+    return out
+
+
+def test_top_pallet_lying_askew_above_the_box_is_counted():
+    """The stack box stops below a crooked top pallet: its block, one layer step up and more
+    than ADOPT_HEIGHTS block heights from the box, still joins the stack (19 -> 20)."""
+    from app import stacks
+
+    blocks = _pair_column(9) + [(110.0, 1100.0, 170.0, 1160.0)]          # 9 pairs + bottom single
+    box = (90.0, 190.0, 900.0, 1170.0)
+    assert stacks.count_photo([box], blocks, (1000, 1300))[0].count == 19
+    top = (105.0, 80.0, 165.0, 140.0)                                     # 1.2 steps above the pair
+    counted = stacks.count_photo([box], blocks + [top], (1000, 1300))
+    assert [c.count for c in counted] == [20]
+    assert len(counted[0].block_indices) == 20
+
+
+def test_next_layer_rule_takes_one_layer_and_leaves_hidden_stacks_alone():
+    from app import stacks
+
+    blocks = _pair_column(9) + [(110.0, 1100.0, 170.0, 1160.0)]
+    box = (90.0, 190.0, 900.0, 1170.0)
+    # A block two steps up is not the next layer.
+    far = (105.0, 0.0, 165.0, 60.0)
+    assert stacks.count_photo([box], blocks + [far], (1000, 1300))[0].count == 19
+    # Four blocks in a column above belong to a stack standing behind, not to this one.
+    column = [(105.0, 80.0 - k * 100.0, 165.0, 140.0 - k * 100.0) for k in range(4)]
+    shifted = [(b[0], b[1] + 400, b[2], b[3] + 400) for b in blocks + column]
+    counted = stacks.count_photo([(90.0, 590.0, 900.0, 1570.0)], shifted, (1000, 1700))
+    assert counted[0].count == 19 and len(counted[0].block_indices) == 19
