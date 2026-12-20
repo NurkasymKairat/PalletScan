@@ -79,6 +79,7 @@ export function StackPhotoView({
         stacks={stacks}
         originalStacks={originalStacks}
         uncountedBlocks={uncountedBlocks}
+        imageHeight={photo.image.height}
         activeStackId={activeStackId}
         onActiveStackChange={setActiveStackId}
         onCountChange={(stackId, count) => onStackCountChange(photo.index, stackId, count)}

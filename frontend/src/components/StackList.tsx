@@ -19,6 +19,8 @@ interface StackListProps {
   /** Number of block detections of the photo that are in no stack's `block_ids`. */
   /** Blocks in no stack's list (another edge of a stack, or stray blocks): not counted. */
   uncountedBlocks: number;
+  /** Height of the photo in pixels: a stack box reaching its bottom is cut off by the frame. */
+  imageHeight?: number;
   activeStackId: number | null;
   onActiveStackChange: (id: number | null) => void;
   onCountChange: (stackId: number, count: number) => void;
@@ -36,6 +38,7 @@ export function StackList({
   stacks,
   originalStacks,
   uncountedBlocks,
+  imageHeight,
   activeStackId,
   onActiveStackChange,
   onCountChange,
@@ -77,6 +80,7 @@ export function StackList({
           <StackRow
             key={s.stack.id}
             item={s}
+            cut={isCutByBottom(s.stack, imageHeight)}
             original={originalStacks.get(s.stack.id)}
             isActive={activeStackId === s.stack.id}
             onActiveChange={onActiveStackChange}
@@ -97,8 +101,15 @@ export function StackList({
   );
 }
 
+/** True when the stack's box reaches the bottom edge of the photo (within 1 % of its height). */
+export function isCutByBottom(stack: Stack, imageHeight: number | undefined): boolean {
+  if (!imageHeight || !stack.box || stack.unassigned) return false;
+  return stack.box.y2 >= imageHeight - Math.max(2, imageHeight * 0.01);
+}
+
 interface StackRowProps {
   item: NumberedStack;
+  cut: boolean;
   original: Stack | undefined;
   isActive: boolean;
   onActiveChange: (id: number | null) => void;
@@ -107,7 +118,7 @@ interface StackRowProps {
   onRemove: (stackId: number) => void;
 }
 
-function StackRow({ item, original, isActive, onActiveChange, onCountChange, onReset, onRemove }: StackRowProps) {
+function StackRow({ item, cut, original, isActive, onActiveChange, onCountChange, onReset, onRemove }: StackRowProps) {
   const { t } = useT();
   const { stack, number } = item;
   const [draft, setDraft] = useState(String(stack.count));
@@ -242,6 +253,15 @@ function StackRow({ item, original, isActive, onActiveChange, onCountChange, onR
           </button>
         )}
       </div>
+      {cut && (
+        <p
+          role="note"
+          data-testid={`stack-cut-${stack.id}`}
+          className="w-full rounded-md bg-amber-50 px-2 py-1 text-xs leading-relaxed text-amber-900"
+        >
+          {t.cutBottom}
+        </p>
+      )}
       {invalid && (
         <p id={errorId} role="alert" className="w-full text-xs text-rose-700">
           {t.range(STACK_COUNT_MIN, STACK_COUNT_MAX)}

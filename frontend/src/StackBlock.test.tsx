@@ -609,3 +609,18 @@ describe('vehicle estimate', () => {
     expect(screen.getByTestId('vehicle-total').textContent).toContain('125');   // 25 x 2 + 25 x 3
   });
 });
+
+describe('stack cut off by the photo', () => {
+  it('is flagged only when its box reaches the bottom edge', async () => {
+    const { isCutByBottom } = await import('./components/StackList');
+    const stack = (y2: number, extra = {}) => ({
+      id: 1, count: 11, method: 'blocks', estimated: false, block_ids: [], confidence: 0.9,
+      box: { x1: 0, y1: 0, x2: 10, y2 }, ...extra,
+    }) as never;
+    expect(isCutByBottom(stack(5712), 5712)).toBe(true);
+    expect(isCutByBottom(stack(5670), 5712)).toBe(true);    // within 1 % of the height
+    expect(isCutByBottom(stack(5200), 5712)).toBe(false);
+    expect(isCutByBottom(stack(5712), undefined)).toBe(false);
+    expect(isCutByBottom({ id: 2, count: 3, method: 'manual', estimated: false, block_ids: [], confidence: null, box: null } as never, 5712)).toBe(false);
+  });
+});

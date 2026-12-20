@@ -164,3 +164,7 @@ Log of technical and tooling decisions. Newest at the bottom.
 - The explanation and the notes came back in English even in the Russian interface. They are now fixed templates in both languages on the server (`lang` = `ru` or `en`, English by default so older clients see no change); the interface sends its language and fetches the texts again when it is switched. All numbers are still computed by code. With an LLM the model is asked to write the explanation in that language; this was not tried with a real provider. City names stay as the canonical English name in the API and are translated in the interface.
 - One size for the whole lot is a simplification: a mixed lot of both sizes cannot be priced exactly; the trader can price it twice and compare. The Russian wording was written by us and still needs the trader's reading.
 - Implemented with Claude Code.
+
+## 28. Stacks cut off by the photo
+- On the site the trader's snowy yard photo now gives 20, 20, 11 for a true 20, 20, 12. The trader pointed out the missing pallet: the base pallet of the right stack lies below the frame. It cannot be counted, and adding one automatically would be wrong for truck loads, which start with a pair.
+- The interface now marks a stack whose box reaches the bottom edge of the photo and asks the user to check the number. Written with Claude Code; checked in the running app on that photo.
