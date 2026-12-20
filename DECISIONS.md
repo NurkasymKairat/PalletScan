@@ -145,3 +145,7 @@ Log of technical and tooling decisions. Newest at the bottom.
 ## 23. A stack hidden behind another one
 - With the new weights the model sees the top blocks of the stack hidden behind the front stack in the small truck. The rule now reads such a column as a hidden stack and gives it the count of the counted stack whose top is level with it (a truck is loaded to the same height). The photo goes from 36 to 57 for a true 61-62 (21, 15 and the hidden stack 21; the trader says 23, 15-16, 23). The other ten photos give the same numbers as before.
 - This rule was written while looking at that photo, so the photo is no longer a fair test of the rule. The assumption (same height as the neighbour) is shown to the user as an estimate to check.
+
+## 24. Real prices
+- The trader gave the purchase prices: 2000 KZT for a 1200x800 pallet and 2300 KZT for a 1200x1000 pallet. The flat price was a placeholder (2200) until now.
+- The model does not recognise the pallet size, so the app uses 2000 KZT for every pallet and the price of a 1200x1000 lot is understated by 300 KZT per pallet. A size choice in the interface is the next step; the per-grade table is still a placeholder and is not used by the current model.

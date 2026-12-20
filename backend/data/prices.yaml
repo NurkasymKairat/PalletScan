@@ -1,7 +1,6 @@
-# PLACEHOLDER VALUES - NOT REAL MARKET PRICES.
-# These numbers are rough guesses so the app runs end to end. The team's pallet
-# pricing expert must replace them with real purchase prices before any demo
-# that relies on the suggested price.
+# `unsorted_price` below is the trader's real purchase price. The per-grade table
+# under `prices` is still PLACEHOLDER values (rough guesses): it is used only by a
+# model that recognises type and grade, which the current model does not.
 #
 # Units: KZT (tenge) per pallet, the price we would PAY when buying.
 
@@ -17,13 +16,17 @@ prices:
     grade_2: 2000
     needs_repair: 1000
 
-# Flat price per UNSORTED pallet (type and grade not known), KZT. Used when the
+# Flat price per pallet when type and grade are not known, KZT. Used when the
 # detector only counts pallets (count-only model: every detection is
-# type/grade "unknown"); traders buy mixed lots at such a flat per-pallet price.
-# PLACEHOLDER - the team's pricing expert sets the real value.
+# type/grade "unknown").
+# Real purchase prices from the trader (December 2026):
+#   1200x800  - 2000 KZT per pallet
+#   1200x1000 - 2300 KZT per pallet
+# The model does not tell the two sizes apart yet, so the 1200x800 price is used
+# for every pallet; a lot of 1200x1000 pallets is worth 300 KZT more per pallet.
 # If this key is removed, a count-only model cannot be priced: the backend refuses
 # to start with a count-only model and pricing unknown pallets returns 503.
-unsorted_price: 2200
+unsorted_price: 2000
 
 settings:
   # difference_pct = (seller_price - suggested_price) / suggested_price * 100
