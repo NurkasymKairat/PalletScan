@@ -149,3 +149,7 @@ Log of technical and tooling decisions. Newest at the bottom.
 ## 24. Real prices
 - The trader gave the purchase prices: 2000 KZT for a 1200x800 pallet and 2300 KZT for a 1200x1000 pallet. The flat price was a placeholder (2200) until now.
 - The model does not recognise the pallet size, so the app uses 2000 KZT for every pallet and the price of a 1200x1000 lot is understated by 300 KZT per pallet. A size choice in the interface is the next step; the per-grade table is still a placeholder and is not used by the current model.
+
+## 25. Estimate for a whole truck or van
+- The trader asked for the depth of a truck to be counted. Depth cannot be measured from a photo of the open back, so the interface got a choice with icons (no vehicle, truck, van): for a vehicle the pallets of the visible row are multiplied by the rows in depth and shown as an estimate with its price. Written with Claude Code.
+- The default rows come from typical inner body lengths (trailer 13.6 m, van 3 m) and the pallet side lying along the body: 11 or 17 rows for a truck, 2 or 3 for a van. These are my arithmetic, not the trader's loading practice; the numbers are editable and still to be confirmed with him. Stacks added by hand or read as hidden are not multiplied.

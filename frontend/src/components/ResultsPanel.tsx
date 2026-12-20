@@ -1,4 +1,5 @@
 import { useT, type Messages } from '../i18n';
+import { VehicleEstimate } from './VehicleEstimate';
 import { resolveModelMode } from '../api/client';
 import type { AnalyzeResponse, PhotoResult } from '../types/api';
 import {
@@ -199,6 +200,14 @@ export function ResultsPanel({
             </span>
           </p>
         </section>
+      )}
+
+      {stackMode && (
+        <VehicleEstimate
+          photos={photos}
+          unitPrice={pricing.price_per_pallet_avg}
+          currency={pricing.currency}
+        />
       )}
 
       {/* Annotated Image(s) */}

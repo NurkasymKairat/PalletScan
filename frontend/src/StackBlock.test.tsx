@@ -586,3 +586,26 @@ describe('stack_block mode', () => {
     ]);
   });
 });
+
+describe('vehicle estimate', () => {
+  it('multiplies the visible row by the rows in depth', async () => {
+    const { VehicleEstimate, visibleRow } = await import('./components/VehicleEstimate');
+    const stack = (id: number, count: number, method: string, box = true) => ({
+      id, count, method, estimated: false, block_ids: [], confidence: 0.9,
+      box: box ? { x1: 0, y1: 0, x2: 10, y2: 10 } : null,
+    });
+    const photos = [{
+      index: 0, filename: 'a.jpg', image: { width: 10, height: 10 }, detections: [], count: 75, included: true,
+      duplicate_of: null, stacks: [stack(1, 25, 'blocks'), stack(2, 25, 'pairs'), stack(3, 25, 'manual', false)],
+    }] as never;
+    expect(visibleRow(photos)).toEqual({ face: 25, side: 25 });
+    render(<LanguageProvider><VehicleEstimate photos={photos} unitPrice={2000} currency="KZT" /></LanguageProvider>);
+    expect(screen.queryByTestId('vehicle-total')).toBeNull();
+    fireEvent.click(screen.getByTestId('vehicle-truck'));
+    expect(screen.getByTestId('vehicle-total').textContent).toContain('700');   // 25 x 11 + 25 x 17
+    fireEvent.change(screen.getByTestId('vehicle-rows-side'), { target: { value: '10' } });
+    expect(screen.getByTestId('vehicle-total').textContent).toContain('525');
+    fireEvent.click(screen.getByTestId('vehicle-van'));
+    expect(screen.getByTestId('vehicle-total').textContent).toContain('125');   // 25 x 2 + 25 x 3
+  });
+});

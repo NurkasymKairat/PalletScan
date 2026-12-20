@@ -166,4 +166,13 @@ export const en = {
   sum: "Total",
   detector: "Detector",
   provider: "LLM provider",
+  vehicleTitle: "Where the pallets are",
+  vehicleNone: "No vehicle",
+  vehicleTruck: "Truck",
+  vehicleVan: "Van",
+  vehicleRowsFace: "Rows in depth (stacks seen by the short face)",
+  vehicleRowsSide: "Rows in depth (stacks seen from the long side)",
+  vehicleVisible: (n: number) => `in the photo: ${n}`,
+  vehicleWhole: "pallets in the whole body",
+  vehicleHint: "Estimate: the visible row multiplied by the rows in depth. Rows behind it are not visible. The number of rows comes from the body length (truck 13.6 m, van 3 m) - correct it if the body is not full. Stacks added by hand or hidden behind others are not multiplied.",
 };
