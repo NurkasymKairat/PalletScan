@@ -27,6 +27,8 @@ The detector finds ``stack`` boxes (one per front-row stack) and ``block`` boxes
      (1 or 2 each; this is how the trader counts);
    * ``pairs``: mostly one block per layer (long face) -> count = 2 x layers - 1 (one single
      pallet assumed; can be off by one);
+   When the stack box clearly continues past the outer blocks (more than 1.4 layer steps below
+   the lowest block, 1.3 above the top one), one single pallet is added for the missed layer;
    both only when the edge is reliable: at least ``min_blocks`` blocks, median size (shorter
    side) at least ``min_block_size`` x the image's longer side, spanning at least
    ``min_block_coverage`` of the stack box's height;
@@ -164,6 +166,37 @@ class EdgeCount:
     count: int
     layers: int
     pairs_visible: bool  # True: two blocks per layer seen (method blocks); False: method pairs
+    top_seen: int = 1       # blocks seen on the top layer (1 or 2)
+    bottom_seen: int = 1    # blocks seen on the bottom layer (1 or 2)
+    step: float = 0.0       # typical distance between layer centres, pixels (0 = unknown)
+    top_y: float = 0.0      # centre of the top layer, pixels
+    bottom_y: float = 0.0   # centre of the lowest layer, pixels
+
+
+# The outer block centres normally sit well within one layer step of the stack box's top and
+# bottom (measured on the trader's photos: up to 0.9 at the top, 0.7 at the bottom). When the
+# box goes on for more than these many steps, the detector missed that layer (the bottom one
+# on the ground, in shadow or snow; the top one against the sky).
+MISSED_BOTTOM_STEPS = 1.4
+MISSED_TOP_STEPS = 1.3
+
+
+def with_missed_ends(edge: EdgeCount, box: BoxT, image_height: float) -> EdgeCount:
+    """Add a bottom and/or top layer when the stack box clearly continues past the outer blocks.
+    An added layer is taken as ONE pallet (stacks start and end with a single pallet). The
+    bottom is not added when the box is cut by the bottom of the photo."""
+    if edge.step <= 0 or edge.layers < 3:
+        return edge
+    top_seen, bottom_seen, layers = edge.top_seen, edge.bottom_seen, edge.layers
+    top_y, bottom_y = edge.top_y, edge.bottom_y
+    if box[3] < image_height - 2 and box[3] - bottom_y > MISSED_BOTTOM_STEPS * edge.step:
+        layers, bottom_seen, bottom_y = layers + 1, 1, bottom_y + edge.step
+    if top_y - box[1] > MISSED_TOP_STEPS * edge.step:
+        layers, top_seen, top_y = layers + 1, 1, top_y - edge.step
+    if layers == edge.layers:
+        return edge
+    count = top_seen + bottom_seen + 2 * (layers - 2) if edge.pairs_visible else 2 * layers - 1
+    return EdgeCount(count, layers, edge.pairs_visible, top_seen, bottom_seen, edge.step, top_y, bottom_y)
 
 
 def edge_count(blocks: Sequence[BoxT], indices: Sequence[int],
@@ -188,6 +221,7 @@ def edge_count(blocks: Sequence[BoxT], indices: Sequence[int],
     per_layer = [seen(layer) for layer in layers]
     centres = [sum(_cy(blocks[j]) for j in layer) / len(layer) for layer in layers]
     n_layers = len(layers)
+    step = 0.0
     if n_layers >= 3:  # layers from the edge's height / typical step: a missed block keeps its layer
         step = statistics.median(b - a for a, b in zip(centres, centres[1:]))
         if step > 0:
@@ -197,7 +231,8 @@ def edge_count(blocks: Sequence[BoxT], indices: Sequence[int],
         count = per_layer[0] + per_layer[-1] + 2 * (n_layers - 2)
     else:
         count = max(1, 2 * n_layers - 1)
-    return EdgeCount(max(count, 1), n_layers, pairs_visible)
+    return EdgeCount(max(count, 1), n_layers, pairs_visible, per_layer[0], per_layer[-1], max(step, 0.0),
+                     centres[0], centres[-1])
 
 
 def adopt_blocks(stacks: Sequence[BoxT], blocks: Sequence[BoxT], per_stack: list[list[int]],
@@ -314,7 +349,7 @@ def count_photo(stacks: Sequence[BoxT], blocks: Sequence[BoxT], image_size: tupl
     per_stack = [edge_blocks(grown[i], blocks, idx) for i, idx in enumerate(per_stack)]
     confs = list(stack_confidences) if stack_confidences is not None else [None] * len(stacks)
     edges: list[EdgeCount | None] = [
-        edge_count(blocks, idx, settings.pair_share)
+        with_missed_ends(edge_count(blocks, idx, settings.pair_share), grown[i], image_size[1])
         if blocks_reliable([blocks[j] for j in idx], image_size, settings, grown[i]) else None
         for i, idx in enumerate(per_stack)]
     refs = [i for i, e in enumerate(edges) if e is not None]

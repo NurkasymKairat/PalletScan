@@ -187,7 +187,8 @@ def test_blocks_must_cover_the_stack_height():
     out = count_photo(st, lower, IMG)
     assert out[0].method == "default" and out[0].count == 20
     out = count_photo(st, lower, IMG, CountSettings(min_block_coverage=0.4))
-    assert [(s.count, s.method) for s in out] == [(9, "blocks")]
+    # 9 blocks seen + one single pallet for the layer missed right above them
+    assert [(s.count, s.method) for s in out] == [(10, "blocks")]
 
 
 def test_only_one_edge_is_counted_when_both_edges_and_middle_are_detected():
@@ -678,3 +679,26 @@ def test_top_of_a_hidden_stack_is_counted_like_the_level_stack_next_to_it():
     assert (res[-1].count, res[-1].method, res[-1].unassigned) == (4, "blocks", True)
     note = stacks.stack_notes([stacks.StackNoteItem(0, 3, 22, "height", True)], False)
     assert "hidden behind another one" in note[0] and "22" in note[0]
+
+
+def test_missed_bottom_and_top_layers_are_added_as_single_pallets():
+    from app import stacks
+
+    def column(n, y0=200, step=80):          # n layers of pairs
+        out = []
+        for k in range(n):
+            y = y0 + k * step
+            out += [(300, y, 340, y + 40), (350, y, 390, y + 40)]
+        return out
+
+    blocks = column(9)                        # lowest centre at 860
+    tight = (100, 180, 600, 900)
+    assert stacks.count_photo([tight], blocks, (1200, 1600))[0].count == 18
+    low = (100, 180, 600, 1000)               # box goes on 1.75 steps below: +1 single base
+    res = stacks.count_photo([low], blocks, (1200, 1600))[0]
+    assert (res.count, res.layers) == (19, 10)
+    high = (100, 60, 600, 1000)               # and 1.75 steps above: +1 single on top
+    res = stacks.count_photo([high], blocks, (1200, 1600))[0]
+    assert (res.count, res.layers) == (20, 11)
+    cut = (100, 180, 600, 1000)               # the photo ends at the box: bottom unknown, not added
+    assert stacks.count_photo([cut], blocks, (1200, 1000))[0].count == 18
