@@ -1,3 +1,4 @@
+import { Logo } from './components/Logo';
 import { LanguageProvider, useT } from './i18n';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { analyzeLot, ApiClientError, repriceLot } from './api/client';
@@ -286,13 +287,16 @@ function PalletApp() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              PalletScan
-            </h1>
-            <p className="text-xs text-slate-500 sm:text-sm">
-              {t.subtitle}
-            </p>
+          <div className="flex items-center gap-3">
+            <Logo className="h-10 w-10 shrink-0" />
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+                PalletScan
+              </h1>
+              <p className="text-xs text-slate-500 sm:text-sm">
+                {t.subtitle}
+              </p>
+            </div>
           </div>
           <span className="hidden rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 sm:inline-block">
             {t.types}
