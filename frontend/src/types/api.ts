@@ -91,8 +91,24 @@ export interface PricingResult {
   difference_pct: number | null;
   verdict: Verdict;
   quantity_mismatch: boolean;
+  /**
+   * Pallet size (mm, e.g. `1200x800`) whose price is used for unsorted pallets; `null` when the
+   * price table has no sizes. Missing in responses from an older backend.
+   */
+  pallet_size?: string | null;
   notes: string[];
 }
+
+/** A pallet size the user can choose for unsorted pallets (`pallet_sizes` in /api/analyze). */
+export interface PalletSizeOption {
+  /** Size in millimetres, e.g. `1200x800`. */
+  size: string;
+  /** Price per pallet of this size. */
+  price: number;
+}
+
+/** Language of the server's explanation and notes. */
+export type TextLanguage = 'ru' | 'en';
 
 export interface Meta {
   model_version: string;
@@ -137,12 +153,18 @@ export interface AnalyzeResponse {
   pricing: PricingResult;
   explanation: string;
   meta: Meta;
+  /** Sizes from the price table (empty or missing: no size choice). */
+  pallet_sizes?: PalletSizeOption[];
 }
 
 /** POST /api/reprice request: recompute summary/pricing for a new set of included photos. */
 export interface RepriceRequest {
   photos: { index: number; included: boolean; detections: Detection[]; stacks?: Stack[] }[];
   listing: Listing | null;
+  /** Size of the unsorted pallets; omitted or null = the server's default size. */
+  pallet_size?: string | null;
+  /** Language of explanation and notes (server default: `en`). */
+  lang?: TextLanguage;
 }
 
 export interface RepriceResponse {

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { analyzeLot, ApiClientError, repriceLot } from './api/client';
 import { PhotoUpload, type SelectedPhoto } from './components/PhotoUpload';
 import { ResultsPanel } from './components/ResultsPanel';
-import type { PhotoResult, RepriceRequest, Stack } from './types/api';
+import type { PhotoResult, RepriceRequest, Stack, TextLanguage } from './types/api';
 import { sumStackCounts } from './utils/stacks';
 
 type AnalysisResult = Awaited<ReturnType<typeof analyzeLot>>;
@@ -15,14 +15,25 @@ interface Analysis {
   imageUrls: string[];
   /** `stack_block` mode: the stacks as the server returned them, by stack id (for "reset"). */
   originalStacks: Map<number, Stack>;
+  /** Pallet size chosen for the unsorted pallets (null: the server's default). */
+  palletSize: string | null;
 }
+
+/** `repricePendingIndex` value for a re-price of the whole lot (size or language change). */
+const WHOLE_LOT = -1;
 
 /** Stack count edits are sent to /api/reprice once the user pauses for this long. */
 export const STACK_REPRICE_DEBOUNCE_MS = 400;
 
-function repriceRequest(result: AnalysisResult): RepriceRequest {
+function repriceRequest(
+  result: AnalysisResult,
+  palletSize: string | null,
+  lang: TextLanguage,
+): RepriceRequest {
   const withStacks = result.meta.model_mode === 'stack_block';
   return {
+    ...(palletSize ? { pallet_size: palletSize } : {}),
+    lang,
     photos: result.photos.map((p) => ({
       index: p.index,
       included: p.included,
@@ -64,6 +75,14 @@ function PalletApp() {
   const resultsRef = useRef<HTMLElement | null>(null);
   const photosRef = useRef<SelectedPhoto[]>(photos);
   photosRef.current = photos;
+  // Read when a request is built, so a debounced or re-sent request uses the current choice.
+  const languageRef = useRef<TextLanguage>(language);
+  languageRef.current = language;
+  const analysisRef = useRef<Analysis | null>(analysis);
+  analysisRef.current = analysis;
+  // Pallet size to send, and the size the server last priced (a failed update reverts to it).
+  const palletSizeRef = useRef<string | null>(null);
+  const confirmedSizeRef = useRef<string | null>(null);
   const result = analysis?.result ?? null;
 
   // On narrow screens the results are below the form; bring them into view once ready.
@@ -138,18 +157,30 @@ function PalletApp() {
     resetAnalysis();
     setIsLoading(true);
     const submitted = photos;
+    const lang = languageRef.current;
     try {
+      // A new lot starts with the server's default pallet size.
       const data = await analyzeLot(
         submitted.map((p) => p.file),
         listingText,
-        undefined, t,
+        undefined, t, { lang },
       );
       confirmedPhotosRef.current = data.photos;
-      setAnalysis({
+      const size = data.pricing.pallet_size ?? null;
+      palletSizeRef.current = size;
+      confirmedSizeRef.current = size;
+      const next: Analysis = {
         result: data,
         imageUrls: submitted.map((p) => p.previewUrl),
         originalStacks: new Map(data.photos.flatMap((p) => p.stacks ?? []).map((st) => [st.id, st])),
-      });
+        palletSize: size,
+      };
+      setAnalysis(next);
+      // The language was switched while the lot was being analyzed: fetch the texts again.
+      if (languageRef.current !== lang) {
+        setRepricePendingIndex(WHOLE_LOT);
+        void sendReprice(next.result);
+      }
     } catch (err) {
       setError(errorMessage(err, t.analysisError));
     } finally {
@@ -166,9 +197,11 @@ function PalletApp() {
     repriceAbortRef.current?.abort();
     const controller = new AbortController();
     repriceAbortRef.current = controller;
+    const size = palletSizeRef.current;
     try {
-      const priced = await repriceLot(repriceRequest(next), controller.signal, t);
+      const priced = await repriceLot(repriceRequest(next, size, languageRef.current), controller.signal, t);
       if (controller.signal.aborted) return;
+      confirmedSizeRef.current = priced.pricing.pallet_size ?? size;
       const counts = new Map((priced.photos ?? []).map((p) => [p.index, p.count]));
       const withCounts = (photos: PhotoResult[]) =>
         photos.map((p) => (counts.has(p.index) ? { ...p, count: counts.get(p.index)! } : p));
@@ -190,7 +223,9 @@ function PalletApp() {
       if (controller.signal.aborted) return;
       // Revert: summary/pricing still describe the last state the server priced.
       const confirmed = confirmedPhotosRef.current;
-      setAnalysis((a) => a && { ...a, result: { ...a.result, photos: confirmed } });
+      palletSizeRef.current = confirmedSizeRef.current;
+      const confirmedSize = confirmedSizeRef.current;
+      setAnalysis((a) => a && { ...a, palletSize: confirmedSize, result: { ...a.result, photos: confirmed } });
       setRepriceError(errorMessage(err, t.unexpected));
     } finally {
       if (repriceAbortRef.current === controller) {
@@ -248,6 +283,30 @@ function PalletApp() {
       if (latestResultRef.current) void sendReprice(latestResultRef.current);
     }, STACK_REPRICE_DEBOUNCE_MS);
   };
+
+  /** Re-price the whole lot as shown (size or language changed). A pending stack edit will send it. */
+  const repriceWholeLot = () => {
+    const current = analysisRef.current;
+    if (!current) return;
+    setRepriceError(null);
+    if (repriceTimerRef.current) return;
+    setRepricePendingIndex((i) => i ?? WHOLE_LOT);
+    void sendReprice(current.result);
+  };
+
+  const handlePalletSizeChange = (size: string) => {
+    if (!analysisRef.current) return;
+    palletSizeRef.current = size;
+    setAnalysis((a) => a && { ...a, palletSize: size });
+    repriceWholeLot();
+  };
+
+  // Explanation and notes come from the server in the interface language: switching the language
+  // re-fetches them (deterministic re-pricing, no new detection).
+  useEffect(() => {
+    if (analysisRef.current && !inFlightRef.current) repriceWholeLot();
+    // Only a language change triggers this; the analysis itself is read from a ref.
+  }, [language]);
 
   const handleStackCountChange = (photoIndex: number, stackId: number, count: number) =>
     updateStack(photoIndex, stackId, (s) => ({ ...s, count, method: 'manual', estimated: false }));
@@ -425,6 +484,8 @@ function PalletApp() {
                 repricePendingIndex={repricePendingIndex}
                 repriceError={repriceError}
                 onToggleInclude={handleToggleInclude}
+                palletSize={analysis.palletSize}
+                onPalletSizeChange={handlePalletSizeChange}
                 stackEdit={{
                   originalStacks: analysis.originalStacks,
                   onStackCountChange: handleStackCountChange,

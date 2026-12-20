@@ -402,12 +402,24 @@ class StackNoteItem:
     unassigned: bool = False
 
 
-def _where(item: StackNoteItem, multi_photo: bool) -> str:
+def _ru_plural(n: int, one: str, few: str, many: str) -> str:
+    n = abs(int(n))
+    if 11 <= n % 100 <= 14:
+        return many
+    if n % 10 == 1:
+        return one
+    return few if 2 <= n % 10 <= 4 else many
+
+
+def _where(item: StackNoteItem, multi_photo: bool, lang: str = "en") -> str:
+    if lang == "ru":
+        return f"стопка {item.stack_id}" + (f" на фото {item.photo_index + 1}" if multi_photo else "")
     return f"stack {item.stack_id}" + (f" in photo {item.photo_index + 1}" if multi_photo else "")
 
 
-def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool) -> list[str]:
-    """Notes listing estimated, user-corrected and unassigned counts (included photos only)."""
+def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool, lang: str = "en") -> list[str]:
+    """Notes listing estimated, user-corrected and unassigned counts (included photos only).
+    `lang`: "en" (default) or "ru"."""
     notes: list[str] = []
     height = [i for i in items if not i.unassigned and i.method == "height"]
     hidden = [i for i in items if i.unassigned and i.method == "height"]
@@ -415,36 +427,64 @@ def stack_notes(items: Sequence[StackNoteItem], multi_photo: bool) -> list[str]:
     pairs = [i for i in items if not i.unassigned and i.method == "pairs"]
     manual = [i for i in items if i.method == "manual"]
     loose = [i for i in items if i.unassigned and i.method == "blocks"]
+    ru = lang == "ru"
+
+    def listed(group: Sequence[StackNoteItem]) -> str:
+        return ", ".join(f"{_where(i, multi_photo, lang)} ({i.count})" for i in group)
+
+    def in_photo(i: StackNoteItem) -> str:
+        if not multi_photo:
+            return ""
+        return f" на фото {i.photo_index + 1}" if ru else f" in photo {i.photo_index + 1}"
+
     if pairs:
         notes.append(
-            "Counted from the long side, where one block per pair of pallets is visible (2 x layers - 1; "
-            "can be off by one): " + ", ".join(f"{_where(i, multi_photo)} ({i.count})" for i in pairs) + "."
+            ("Посчитано с длинной стороны, где виден один блок на пару паллет (2 × слои − 1; "
+             "возможна ошибка на одну паллету): " if ru else
+             "Counted from the long side, where one block per pair of pallets is visible (2 x layers - 1; "
+             "can be off by one): ") + listed(pairs) + "."
         )
     if height:
         notes.append(
-            "Estimated from the stack's height, compared with stacks counted block by block in the same "
-            "photo (can be off by several pallets): "
-            + ", ".join(f"{_where(i, multi_photo)} ({i.count})" for i in height) + "."
+            ("Оценено по высоте стопки в сравнении со стопками, посчитанными по блокам на том же фото "
+             "(возможна ошибка на несколько паллет): " if ru else
+             "Estimated from the stack's height, compared with stacks counted block by block in the same "
+             "photo (can be off by several pallets): ") + listed(height) + "."
         )
     for i in hidden:
-        where = f" in photo {i.photo_index + 1}" if multi_photo else ""
-        notes.append(
-            f"A stack{where} is mostly hidden behind another one (only its top is visible); it is assumed "
-            f"to be as high as the stack next to it: {i.count} pallets. Correct the number if you know it."
-        )
+        if ru:
+            pallets = _ru_plural(i.count, "паллета", "паллеты", "паллет")
+            notes.append(
+                f"Стопка{in_photo(i)} почти полностью закрыта другой (видна только верхушка); считаем, что она "
+                f"такой же высоты, как соседняя: {i.count} {pallets}. Исправьте число, если знаете точное."
+            )
+        else:
+            notes.append(
+                f"A stack{in_photo(i)} is mostly hidden behind another one (only its top is visible); it is assumed "
+                f"to be as high as the stack next to it: {i.count} pallets. Correct the number if you know it."
+            )
     if default:
         notes.append(
-            "ASSUMPTION, check it: no stack in the same photo could be counted by its blocks, so these stacks "
-            "are assumed to be full stacks (full_stack_size in prices.yaml; yard stacks are usually 20 high, "
-            "truck stacks 25): " + ", ".join(f"{_where(i, multi_photo)} ({i.count})" for i in default)
-            + ". Correct the number if you know it."
+            ("ДОПУЩЕНИЕ, проверьте: ни одну стопку на этом фото не удалось посчитать по блокам, поэтому эти стопки "
+             "приняты полными (full_stack_size в prices.yaml; во дворе стопки обычно по 20 паллет, в фуре по 25): "
+             + listed(default) + ". Исправьте число, если знаете точное.") if ru else
+            ("ASSUMPTION, check it: no stack in the same photo could be counted by its blocks, so these stacks "
+             "are assumed to be full stacks (full_stack_size in prices.yaml; yard stacks are usually 20 high, "
+             "truck stacks 25): " + listed(default) + ". Correct the number if you know it.")
         )
     if manual:
-        notes.append("Set by the user: " + ", ".join(f"{_where(i, multi_photo)} ({i.count})" for i in manual) + ".")
+        notes.append(("Задано вручную: " if ru else "Set by the user: ") + listed(manual) + ".")
     for i in loose:
-        where = f" in photo {i.photo_index + 1}" if multi_photo else ""
-        notes.append(
-            f"{i.count} block(s){where} were found outside every detected stack (the model probably missed a "
-            f"stack box); they are counted as {i.count} pallet(s)."
-        )
+        if ru:
+            blocks = _ru_plural(i.count, "блок", "блока", "блоков")
+            pallets = _ru_plural(i.count, "паллета", "паллеты", "паллет")
+            notes.append(
+                f"Вне найденных стопок{in_photo(i)}: {i.count} {blocks} (модель, вероятно, пропустила стопку); "
+                f"они посчитаны как {i.count} {pallets}."
+            )
+        else:
+            notes.append(
+                f"{i.count} block(s){in_photo(i)} were found outside every detected stack (the model probably missed "
+                f"a stack box); they are counted as {i.count} pallet(s)."
+            )
     return notes

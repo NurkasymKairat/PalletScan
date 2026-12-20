@@ -1,5 +1,6 @@
 import { useT, type Messages } from '../i18n';
 import { VehicleEstimate } from './VehicleEstimate';
+import { PalletSizeChoice } from './PalletSizeChoice';
 import { resolveModelMode } from '../api/client';
 import type { AnalyzeResponse, PhotoResult } from '../types/api';
 import {
@@ -27,6 +28,9 @@ interface ResultsPanelProps {
   onToggleInclude?: (index: number, included: boolean) => void;
   /** `stack_block` mode: original stacks and the stack count handlers. */
   stackEdit?: StackEditProps;
+  /** Pallet size chosen for the unsorted pallets (shown at once, before the server re-prices). */
+  palletSize?: string | null;
+  onPalletSizeChange?: (size: string) => void;
 }
 
 const NO_STACK_EDIT: StackEditProps = {
@@ -54,6 +58,8 @@ export function ResultsPanel({
   repriceError = null,
   onToggleInclude = () => {},
   stackEdit,
+  palletSize = null,
+  onPalletSizeChange = () => {},
 }: ResultsPanelProps) {
   const { t } = useT();
   const { photos, summary, listing, pricing, explanation, meta } = result;
@@ -71,6 +77,9 @@ export function ResultsPanel({
     ? t.where(includedCount)
     : t.onPhoto;
   const isRepricing = repricePendingIndex !== null;
+  // Unsorted pallets are priced by a size the user picks (the model cannot see it).
+  const sizeOptions = result.pallet_sizes ?? [];
+  const showSizes = countOnly && sizeOptions.length > 1;
   // Valuation cards are dimmed while /api/reprice is running; values come only from the server.
   const valuationState = isRepricing ? 'opacity-60 transition-opacity' : 'transition-opacity';
 
@@ -200,6 +209,15 @@ export function ResultsPanel({
             </span>
           </p>
         </section>
+      )}
+
+      {showSizes && (
+        <PalletSizeChoice
+          options={sizeOptions}
+          value={palletSize ?? pricing.pallet_size ?? null}
+          currency={pricing.currency}
+          onChange={onPalletSizeChange}
+        />
       )}
 
       {stackMode && (
@@ -424,7 +442,7 @@ export function ResultsPanel({
               <div className="flex justify-between gap-2">
                 <dt className="text-slate-500">{t.city}</dt>
                 <dd className="font-medium text-slate-900">
-                  {listing.city ?? t.notFound}
+                  {listing.city ? t.cityName(listing.city) : t.notFound}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from collections.abc import Mapping
 from functools import lru_cache
@@ -11,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from . import config
+from . import config, texts
 from .schemas import ClassSummary, Detection, Listing, PricingResult, Summary
 
 _DEFAULT_TOLERANCE_ABS = 2.0
@@ -25,6 +26,7 @@ MAX_SELLER_PRICE = 1e11
 
 
 DEFAULT_FULL_STACK_SIZE = 20
+_SIZE_RE = re.compile(r"[1-9][0-9]{2,3}x[1-9][0-9]{2,3}")
 
 
 class PriceTableError(ValueError):
@@ -74,6 +76,44 @@ def _validate_table(raw: Any, source: str = "price table") -> dict:
             raise PriceTableError(f"{source}: unsorted_price is implausibly large")
         unsorted = int(round(value))
 
+    # Price per unsorted pallet by pallet size (the model does not see the size; the user picks
+    # it for the whole lot). Optional: without it the flat unsorted_price is used and no size can
+    # be chosen. The default size's price is the unsorted price.
+    size_prices: dict[str, int] = {}
+    default_size: str | None = None
+    raw_sizes = raw.get("size_prices")
+    if raw_sizes is not None:
+        if not isinstance(raw_sizes, dict) or not raw_sizes:
+            raise PriceTableError(f"{source}: 'size_prices' must be a non-empty mapping SIZE: price")
+        for key, price in raw_sizes.items():
+            size = str(key).strip().lower()
+            if not _SIZE_RE.fullmatch(size):
+                raise PriceTableError(
+                    f"{source}: size_prices key {key!r} must look like 1200x800 (millimetres)"
+                )
+            value = _number(price, f"size_prices.{size}", minimum=0)
+            if value > 1e9:
+                raise PriceTableError(f"{source}: price for size {size} is implausibly large")
+            size_prices[size] = int(round(value))
+        wanted = raw.get("default_size")
+        if wanted is None:
+            default_size = next(iter(size_prices))
+        else:
+            default_size = str(wanted).strip().lower()
+            if default_size not in size_prices:
+                raise PriceTableError(
+                    f"{source}: default_size {wanted!r} is not one of size_prices ({', '.join(size_prices)})"
+                )
+        if unsorted is None:
+            unsorted = size_prices[default_size]
+        elif unsorted != size_prices[default_size]:
+            raise PriceTableError(
+                f"{source}: unsorted_price ({unsorted}) must equal the price of default_size "
+                f"{default_size} ({size_prices[default_size]}), or be removed"
+            )
+    elif raw.get("default_size") is not None:
+        raise PriceTableError(f"{source}: default_size is set but size_prices is missing")
+
     user = raw.get("settings")
     if user is None:
         user = {}
@@ -118,7 +158,8 @@ def _validate_table(raw: Any, source: str = "price table") -> dict:
         settings["exchange_rates"][str(code).upper()] = _number(
             rate, f"settings.exchange_rates.{code}", minimum=1e-9
         )
-    return {"currency": currency, "prices": clean, "unsorted_price": unsorted, "settings": settings}
+    return {"currency": currency, "prices": clean, "unsorted_price": unsorted, "size_prices": size_prices,
+            "default_size": default_size, "settings": settings}
 
 
 @lru_cache(maxsize=8)
@@ -160,9 +201,41 @@ def unsorted_price(table: dict) -> int:
     return int(value)
 
 
-def _unit_price(table: dict, ptype: str, grade: str) -> int:
+class UnknownSizeError(ValueError):
+    """A pallet size that the price table does not have (a client error: 422)."""
+
+
+def resolve_size(table: dict, size: str | None) -> str | None:
+    """The pallet size used for unsorted pallets: `size` if the table has it, the table's default
+    size when `size` is None, None when the table has no sizes. UnknownSizeError otherwise."""
+    sizes = table.get("size_prices") or {}
+    if size is None:
+        return table.get("default_size") if sizes else None
+    key = size.strip().lower()
+    if not sizes:
+        raise UnknownSizeError(
+            f"pallet_size {size!r} cannot be used: the price table has no pallet sizes (size_prices)"
+        )
+    if key not in sizes:
+        raise UnknownSizeError(f"unknown pallet_size {size!r}; available: {', '.join(sizes)}")
+    return key
+
+
+def size_options(table: dict) -> list[dict]:
+    """[{"size": "1200x800", "price": 2000}, ...] in table order; empty without size_prices."""
+    return [{"size": k, "price": v} for k, v in (table.get("size_prices") or {}).items()]
+
+
+def unsorted_unit_price(table: dict, size: str | None = None) -> int:
+    """Price per unsorted pallet for a resolved size (None: the flat unsorted_price)."""
+    if size is not None:
+        return int(table["size_prices"][size])
+    return unsorted_price(table)
+
+
+def _unit_price(table: dict, ptype: str, grade: str, size: str | None = None) -> int:
     if ptype == config.UNKNOWN and grade == config.UNKNOWN:
-        return unsorted_price(table)
+        return unsorted_unit_price(table, size)
     try:
         return int(table["prices"][ptype][grade])
     except (KeyError, TypeError):
@@ -181,11 +254,13 @@ def full_stack_size(table: dict) -> int:
     return int((table.get("settings") or {}).get("full_stack_size", DEFAULT_FULL_STACK_SIZE))
 
 
-def summarize(detections, price_table: dict | None = None) -> Summary:
+def summarize(detections, price_table: dict | None = None, *, pallet_size: str | None = None) -> Summary:
     """Count pallets per type x grade and attach unit prices.
 
-    `detections`: a list of detections (one per pallet) or a mapping (type, grade) -> count."""
+    `detections`: a list of detections (one per pallet) or a mapping (type, grade) -> count.
+    `pallet_size`: size of the unsorted pallets (None: the table's default size)."""
     table = price_table if price_table is not None else load_price_table()
+    size = resolve_size(table, pallet_size)
     counts = class_counts(detections)
     by_class: list[ClassSummary] = []
     # Stable order: the YOLO class order, then unsorted pallets (count-only model).
@@ -195,15 +270,11 @@ def summarize(detections, price_table: dict | None = None) -> Summary:
         n = counts.get((ptype, grade), 0)
         if n == 0:
             continue
-        unit = _unit_price(table, ptype, grade)
+        unit = _unit_price(table, ptype, grade, size)
         by_class.append(
             ClassSummary(type=ptype, grade=grade, count=n, unit_price=unit, subtotal=n * unit)
         )
     return Summary(total=sum(c.count for c in by_class), by_class=by_class)
-
-
-def _fmt(amount: float) -> str:
-    return f"{int(round(amount)):,}".replace(",", " ")
 
 
 def _settings(table: dict) -> dict:
@@ -229,12 +300,12 @@ def quantity_tolerance(detected: int, settings: dict) -> float:
     )
 
 
-VERDICT_LABEL = {"good_deal": "good deal", "fair": "fair", "overpriced": "overpriced"}
+VERDICT_LABEL = texts.En.VERDICT
 
 
-def where_detected(n_photos: int) -> str:
+def where_detected(n_photos: int, lang: str | None = None) -> str:
     """'in the photo' / 'in the 3 included photos' for notes and explanations."""
-    return "in the photo" if n_photos == 1 else f"in the {n_photos} included photos"
+    return texts.get(lang).where_detected(n_photos)
 
 
 def price_lot(
@@ -243,6 +314,8 @@ def price_lot(
     price_table: dict | None = None,
     *,
     n_photos: int = 1,
+    pallet_size: str | None = None,
+    lang: str | None = None,
 ) -> PricingResult:
     """Suggested purchase price = sum(count x unit buy price) over detected pallets.
 
@@ -254,35 +327,33 @@ def price_lot(
 
     `detections` are all detections of the lot (several photos are summed by the
     caller); `n_photos` is how many included photos they come from (wording only).
+    `pallet_size` is the size of the unsorted pallets (None: the table's default size; only
+    unsorted pallets depend on it). `lang` ("en" or "ru") is the language of the notes.
     """
     table = price_table if price_table is not None else load_price_table()
+    tx = texts.get(lang)
     settings = _settings(table)
     currency = str(table.get("currency", "KZT")).upper()
-    summary = summarize(detections, table)
+    size = resolve_size(table, pallet_size)
+    summary = summarize(detections, table, pallet_size=size)
     detected = summary.total
     suggested = sum(c.subtotal for c in summary.by_class)
     avg = round(suggested / detected, 2) if detected else None
     notes: list[str] = []
-    where = where_detected(n_photos)
-    photos_word = "photo" if n_photos == 1 else "photos"
 
     unsorted = sum(c.count for c in summary.by_class if c.type == config.UNKNOWN)
     if unsorted:
-        notes.append(
-            "The model only counts pallets; it does not recognise type or grade. The price assumes "
-            f"the flat price for unsorted pallets, {_fmt(unsorted_price(table))} {currency} per pallet"
-            + (f" (applied to {unsorted} of {detected} pallets)." if unsorted != detected else ".")
-        )
+        notes.append(tx.unsorted_note(unsorted_unit_price(table, size), currency, size, unsorted, detected))
 
     if n_photos == 0:
-        notes.append("No photos are included; cannot suggest a price.")
+        notes.append(tx.no_photos())
     elif detected == 0:
-        notes.append(f"No pallets were detected {where}; cannot suggest a price.")
+        notes.append(tx.no_pallets(n_photos))
 
     # ---- claimed quantity
     claimed = listing.claimed_quantity if listing else None
     if claimed is not None and not 0 < claimed <= MAX_CLAIMED_QUANTITY:
-        notes.append(f"Ignored implausible claimed quantity ({claimed}).")
+        notes.append(tx.implausible_quantity(claimed))
         claimed = None
 
     quantity_mismatch = False
@@ -290,15 +361,9 @@ def price_lot(
         diff = claimed - detected
         if abs(diff) > quantity_tolerance(detected, settings):
             quantity_mismatch = True
-            notes.append(
-                f"Listing claims {claimed} pallets but {detected} were detected {where} "
-                f"(the {photos_word} may not show the whole lot)."
-            )
+            notes.append(tx.quantity_mismatch(claimed, detected, n_photos))
             if diff > 0 and avg is not None:
-                notes.append(
-                    f"Extrapolated price for the claimed {claimed} pallets using the "
-                    f"{'flat unsorted price' if unsorted == detected else 'detected class mix'}: {_fmt(avg * claimed)} {currency} (avg {_fmt(avg)} {currency}/pallet)."
-                )
+                notes.append(tx.extrapolated(claimed, unsorted == detected, avg * claimed, avg, currency))
 
     # ---- seller price: validate and bring to the table currency
     seller: float | None = None
@@ -306,58 +371,40 @@ def price_lot(
     if raw_seller is not None:
         listing_cur = ((listing.currency if listing else None) or currency).upper()
         if raw_seller <= 0:
-            notes.append(
-                f"Seller price {raw_seller} looks like a placeholder; it was not compared."
-            )
+            notes.append(tx.seller_placeholder(raw_seller))
         elif raw_seller > MAX_SELLER_PRICE:
-            notes.append("Seller price is implausibly large; it was not compared.")
+            notes.append(tx.seller_too_large())
         elif listing_cur != currency:
             rate = settings.get("exchange_rates", {}).get(listing_cur)
             if rate:
                 seller = raw_seller * rate
-                notes.append(
-                    f"Seller price {_fmt(raw_seller)} {listing_cur} converted at "
-                    f"{rate:g} {currency}/{listing_cur} = {_fmt(seller)} {currency}."
-                )
+                notes.append(tx.seller_converted(raw_seller, listing_cur, rate, currency, seller))
             else:
-                notes.append(
-                    f"Seller price is in {listing_cur}, price table is in {currency}; not compared."
-                )
+                notes.append(tx.seller_other_currency(listing_cur, currency))
         else:
             seller = float(raw_seller)
     elif listing is not None:
-        notes.append("No seller price found in the listing.")
+        notes.append(tx.no_seller_price())
 
     # ---- comparison
     difference_pct: float | None = None
     verdict = "unknown"
     if seller is not None and suggested <= 0:
         if detected:
-            notes.append("Suggested price is 0 (all detected classes are priced at 0); not compared.")
+            notes.append(tx.suggested_zero())
     elif seller is not None and quantity_mismatch:
         if claimed and avg:
             per = seller / claimed
             pct = (per - avg) / avg * 100
             would = _verdict(round(pct, 1), settings)
-            notes.append(
-                f"Per pallet the seller asks {_fmt(per)} {currency} ({_fmt(seller)} / {claimed}) vs "
-                f"{_fmt(avg)} {currency} for the "
-                f"{'unsorted pallets' if unsorted == detected else 'detected mix'}: {pct:+.1f}% "
-                f"(would be '{VERDICT_LABEL[would]}' if the {photos_word} "
-                f"{'is' if n_photos == 1 else 'are'} representative)."
-            )
-        notes.append(
-            "No verdict: the seller's lot price covers a different number of pallets "
-            f"than the {photos_word}."
-        )
+            notes.append(tx.per_pallet(per, seller, claimed, avg, currency, unsorted == detected, pct, would,
+                                       n_photos))
+        notes.append(tx.no_verdict_mismatch(n_photos))
     elif seller is not None:
         ratio = float(settings.get("implausible_ratio", _DEFAULT_IMPLAUSIBLE_RATIO))
         difference_pct = round((seller - suggested) / suggested * 100, 1)
         if seller > suggested * ratio or seller * ratio < suggested:
-            notes.append(
-                f"Seller price differs from the suggested price by more than {ratio:g}x; "
-                "it is probably a typo or a placeholder, so no verdict is given."
-            )
+            notes.append(tx.implausible_ratio(ratio))
         else:
             verdict = _verdict(difference_pct, settings)
 
@@ -369,5 +416,6 @@ def price_lot(
         difference_pct=difference_pct,
         verdict=verdict,
         quantity_mismatch=quantity_mismatch,
+        pallet_size=size,
         notes=notes,
     )

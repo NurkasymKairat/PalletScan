@@ -17,6 +17,8 @@ ModelMode = Literal["count_only", "classified", "stack_block"]
 # How a stack's pallet count was obtained (stack_block model). blocks/pairs are counted from the
 # stack's own edge blocks (pairs: from the long side, can be off by one); height/default are estimates.
 StackMethod = Literal["blocks", "pairs", "height", "default", "manual"]
+# Language of explanation and notes.
+Language = Literal["en", "ru"]
 MAX_STACK_COUNT = 500
 MAX_STACKS_PER_PHOTO = 60
 
@@ -85,6 +87,9 @@ class PricingResult(BaseModel):
     difference_pct: float | None
     verdict: Verdict
     quantity_mismatch: bool
+    # Pallet size whose price is used for unsorted pallets ("1200x800"); null when the price
+    # table has no sizes.
+    pallet_size: str | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -142,6 +147,13 @@ class PhotoResult(BaseModel):
         return data
 
 
+class PalletSizeOption(BaseModel):
+    """A pallet size the user can choose for unsorted pallets, with its price per pallet."""
+
+    size: str
+    price: int
+
+
 class AnalyzeResponse(BaseModel):
     # Deprecated: the first photo's image and detections (single-photo clients).
     image: ImageInfo
@@ -152,6 +164,8 @@ class AnalyzeResponse(BaseModel):
     explanation: str
     meta: Meta
     photos: list[PhotoResult]
+    # Sizes from the price table (empty when it has none); pricing.pallet_size is the one used.
+    pallet_sizes: list[PalletSizeOption] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +252,9 @@ class RepriceRequest(BaseModel):
 
     photos: list[RepricePhoto] = Field(min_length=1, max_length=MAX_REPRICE_PHOTOS)
     listing: RepriceListing | None = None
+    # Size of the unsorted pallets (a key of size_prices); null/absent = the default size.
+    pallet_size: str | None = Field(default=None, min_length=1, max_length=20)
+    lang: Language = "en"
 
     @model_validator(mode="after")
     def _lot_limits(self) -> RepriceRequest:

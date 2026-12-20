@@ -15,9 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import agent, config, dedup, detector, lot, pricing, stacks
-from .schemas import (AnalyzeResponse, Box, HealthResponse, ImageInfo, Meta, PhotoCount, PhotoResult,
-                      RepriceRequest, RepriceResponse, StackResult)
+from . import agent, config, dedup, detector, lot, pricing, stacks, texts
+from .schemas import (AnalyzeResponse, Box, HealthResponse, ImageInfo, Meta, PalletSizeOption, PhotoCount,
+                      PhotoResult, RepriceRequest, RepriceResponse, StackResult)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("palletscan")
@@ -182,6 +182,11 @@ async def _validation_error(_request: Request, exc: RequestValidationError) -> J
 async def _price_table_error(_request: Request, exc: pricing.PriceTableError) -> JSONResponse:
     log.error("price table error: %s", exc)
     return JSONResponse({"detail": f"Server price table is invalid: {exc}"}, status_code=503)
+
+
+@app.exception_handler(pricing.UnknownSizeError)
+async def _unknown_size(_request: Request, exc: pricing.UnknownSizeError) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=422)
 
 
 @app.exception_handler(Exception)
@@ -357,7 +362,8 @@ def _validate_photos(uploads: list[_Upload]) -> None:
             kept += pixels
 
 
-def _analyze_sync(uploads: list[_Upload], listing_text: str | None) -> AnalyzeResponse:
+def _analyze_sync(uploads: list[_Upload], listing_text: str | None, pallet_size: str | None = None,
+                  lang: str | None = None) -> AnalyzeResponse:
     duplicates = dedup.find_duplicates([u.hash for u in uploads])
     photos: list[lot.LotPhoto] = []
     info: dict = {}
@@ -376,8 +382,9 @@ def _analyze_sync(uploads: list[_Upload], listing_text: str | None) -> AnalyzeRe
     counted = lot.included_items(photos)
     n_included = len(lot.included_photos(photos))
     analysis = agent.run_analysis(counted, listing_text, n_photos=n_included,
-                                  lot_notes=lot.lot_notes(photos))
-    summary = pricing.summarize(counted)
+                                  lot_notes=lot.lot_notes(photos, lang), pallet_size=pallet_size, lang=lang)
+    table = pricing.load_price_table()
+    summary = pricing.summarize(counted, table, pallet_size=analysis.pricing.pallet_size)
     results = [
         PhotoResult(index=p.index, filename=p.filename or f"photo{p.index + 1}",
                     image=ImageInfo(width=u.size[0], height=u.size[1]), detections=p.detections,
@@ -398,7 +405,18 @@ def _analyze_sync(uploads: list[_Upload], listing_text: str | None) -> AnalyzeRe
             model_mode=info["model_mode"],
         ),
         photos=results,
+        pallet_sizes=[PalletSizeOption(**o) for o in pricing.size_options(table)],
     )
+
+
+def _check_lang(lang: str | None) -> str | None:
+    """None/"" -> default language; otherwise "en" or "ru", else 422."""
+    if lang is None or not lang.strip():
+        return None
+    value = lang.strip().lower()
+    if value not in texts.LANGS:
+        raise HTTPException(status_code=422, detail=f"lang must be one of: {', '.join(texts.LANGS)}.")
+    return value
 
 
 @app.post("/api/analyze", response_model=AnalyzeResponse)
@@ -408,6 +426,8 @@ async def analyze(
     ),
     photo: UploadFile | None = File(None, description="Deprecated single-photo field"),
     listing_text: str | None = Form(None),
+    pallet_size: str | None = Form(None, description="Size of the unsorted pallets, e.g. 1200x800"),
+    lang: str | None = Form(None, description="Language of explanation and notes: en (default) or ru"),
 ) -> AnalyzeResponse:
     files = ([photo] if photo is not None else []) + list(photos or [])
     if not files:
@@ -424,6 +444,11 @@ async def analyze(
         raise HTTPException(
             status_code=422, detail=f"listing_text is too long (max {MAX_LISTING_CHARS} characters)."
         )
+    lang = _check_lang(lang)
+    if pallet_size is not None and not pallet_size.strip():
+        pallet_size = None
+    # Checked before any photo is read or detected: an unknown size is a 422.
+    pallet_size = pricing.resolve_size(pricing.load_price_table(), pallet_size)
     limit = config.max_upload_bytes()
     total_limit = config.max_total_upload_bytes()
     uploads: list[_Upload] = []
@@ -453,7 +478,7 @@ async def analyze(
     # Decoding, hashing, detection and the LLM call are blocking: keep them off the
     # event loop. Every photo is decoded before the first detection runs.
     await run_in_threadpool(_validate_photos, uploads)
-    response = await run_in_threadpool(_analyze_sync, uploads, listing_text)
+    response = await run_in_threadpool(_analyze_sync, uploads, listing_text, pallet_size, lang)
     log.info(
         "analyze: %d photo(s) (%d included), %d counted detections, detector=%s, llm=%s, listing=%s",
         len(response.photos),
@@ -480,9 +505,11 @@ def reprice(request: RepriceRequest) -> RepriceResponse:
         for p in sorted(request.photos, key=lambda p: p.index)
     ]
     listing = request.listing.to_listing() if request.listing is not None else None
+    size = pricing.resolve_size(pricing.load_price_table(), request.pallet_size)
     summary, result, explanation = agent.reprice(
         lot.included_items(photos), listing,
-        n_photos=len(lot.included_photos(photos)), lot_notes=lot.lot_notes(photos),
+        n_photos=len(lot.included_photos(photos)), lot_notes=lot.lot_notes(photos, request.lang),
+        pallet_size=size, lang=request.lang,
     )
     return RepriceResponse(summary=summary, pricing=result, explanation=explanation,
                            photos=[PhotoCount(index=p.index, count=p.count) for p in photos])

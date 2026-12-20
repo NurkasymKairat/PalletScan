@@ -1,4 +1,4 @@
-# `unsorted_price` below is the trader's real purchase price. The per-grade table
+# `size_prices` / `unsorted_price` below are the trader's real purchase prices. The per-grade table
 # under `prices` is still PLACEHOLDER values (rough guesses): it is used only by a
 # model that recognises type and grade, which the current model does not.
 #
@@ -16,16 +16,21 @@ prices:
     grade_2: 2000
     needs_repair: 1000
 
-# Flat price per pallet when type and grade are not known, KZT. Used when the
-# detector only counts pallets (count-only model: every detection is
-# type/grade "unknown").
-# Real purchase prices from the trader (December 2026):
-#   1200x800  - 2000 KZT per pallet
-#   1200x1000 - 2300 KZT per pallet
-# The model does not tell the two sizes apart yet, so the 1200x800 price is used
-# for every pallet; a lot of 1200x1000 pallets is worth 300 KZT more per pallet.
-# If this key is removed, a count-only model cannot be priced: the backend refuses
-# to start with a count-only model and pricing unknown pallets returns 503.
+# Price per pallet when type and grade are not known (count-only and stack + block
+# models), by pallet SIZE in millimetres. Real purchase prices from the trader
+# (December 2026). The model cannot tell the sizes apart, so the user picks the size
+# for the whole lot in the interface (`pallet_size` in /api/analyze and /api/reprice);
+# `default_size` is used when no size is chosen. Keys look like 1200x800.
+size_prices:
+  1200x800: 2000
+  1200x1000: 2300
+default_size: 1200x800
+
+# Flat price per unsorted pallet. With size_prices it must equal the default size's
+# price (it may also be removed: it is then taken from default_size). Without
+# size_prices it is the only unsorted price and no size can be chosen. If neither is
+# set, a count-only model cannot be priced: the backend refuses to start with a
+# count-only model and pricing unknown pallets returns 503.
 unsorted_price: 2000
 
 settings:

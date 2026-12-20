@@ -12,7 +12,16 @@ Errors are JSON `{"detail": "..."}` with a readable string: `413` too large, `41
 `detector` is `yolo` or `mock`; `llm_provider` is `openai`, `anthropic` or `none`; `model_mode` (`classified`, `count_only` or `stack_block`) is the same value as `meta.model_mode` in `/api/analyze` (see below).
 
 ## GET /api/prices
-Returns the price table from `backend/data/prices.yaml` as JSON: `currency`, `prices` (type -> grade -> unit price), `unsorted_price` (flat price per unsorted pallet, used by count-only and stack + block models; `null` when not set) and `settings` (including `full_stack_size`, default 20, see the stack + block model).
+Returns the price table from `backend/data/prices.yaml` as JSON: `currency`, `prices` (type -> grade -> unit price), `unsorted_price` (flat price per unsorted pallet, used by count-only and stack + block models; `null` when not set), `size_prices` (pallet size -> price per unsorted pallet, e.g. `{"1200x800": 2000, "1200x1000": 2300}`; `{}` when the table has no sizes), `default_size` (the size used when none is chosen, `null` without sizes) and `settings` (including `full_stack_size`, default 20, see the stack + block model).
+
+### Pallet size (unsorted pallets)
+The models in use cannot tell a 1200x800 pallet from a 1200x1000 one, so the user picks the size for the whole lot. `size_prices` in `prices.yaml` gives the price per unsorted pallet of each size (keys like `1200x800`, millimetres); `default_size` (optional, else the first key) is used when the request names no size. With `size_prices`, `unsorted_price` may be left out (it is then the default size's price) or must equal the default size's price (the server refuses to start otherwise). A table without `size_prices` works as before: one flat `unsorted_price` and no size choice.
+- `/api/analyze` (form field) and `/api/reprice` (body) accept `pallet_size`; absent, `null` or empty = `default_size`. A size not in `size_prices` (or any size when the table has none) -> `422`, e.g. `"unknown pallet_size '1200x1200'; available: 1200x800, 1200x1000"`.
+- The size changes only the price of `unknown`/`unknown` pallets (count-only and stack + block models): `summary.by_class[].unit_price` of that row, `suggested_price`, `price_per_pallet_avg`, `difference_pct`, `verdict`, the notes and the explanation. Classified pallets (type and grade known) keep their per-grade price.
+- `pricing.pallet_size` echoes the size used (`null` when the table has no sizes). `/api/analyze` also returns `pallet_sizes`: `[{"size": "1200x800", "price": 2000}, {"size": "1200x1000", "price": 2300}]` (table order; `[]` without sizes), so a client can show the choice without a second request.
+
+### Language of explanation and notes
+`/api/analyze` (form field) and `/api/reprice` (body) accept `lang`: `en` (default, so existing clients are unchanged) or `ru`. It sets the language of `explanation` and `pricing.notes` (pricing, photo and stack notes). The texts are fixed templates on the server (`backend/app/texts.py`, stack notes in `backend/app/stacks.py`); all numbers are computed by code. With an LLM provider the model is asked to write the explanation in that language; `/api/reprice` always uses the template. Any other value -> `422`. Codes and identifiers stay as they are in both languages (`KZT`, `prices.yaml`, `listing.city`, which is a canonical English place name such as `Almaty`; the interface translates it for display). The web interface sends its current language and re-fetches the texts with `/api/reprice` when the user switches it.
 
 ## POST /api/analyze
 `multipart/form-data`:
@@ -22,6 +31,8 @@ Returns the price table from `backend/data/prices.yaml` as JSON: `currency`, `pr
 | `photos` | 1..10 image files (JPEG/PNG/WEBP), repeat the field once per photo | yes (or `photo`) |
 | `photo` | one image file - **deprecated** single-photo field, still accepted | no |
 | `listing_text` | string, at most 10 000 characters | no |
+| `pallet_size` | size of the unsorted pallets, a key of `size_prices` (e.g. `1200x1000`); default `default_size` | no |
+| `lang` | `en` (default) or `ru`: language of `explanation` and `pricing.notes` | no |
 
 - All photos are one lot (one OLX listing). If both `photo` and `photos` are sent, `photo` is the first photo, followed by `photos` in the order sent.
 - Limits: 15 MB per photo (`MAX_UPLOAD_MB`), 80 MB for all photos together (`MAX_TOTAL_UPLOAD_MB`, never more than 10 x the per-photo limit), 10 photos. Too large -> `413`; more than 10 photos or no photo -> `422`.
@@ -54,23 +65,24 @@ Response:
   "pricing": {
     "suggested_price": 52000, "currency": "KZT", "price_per_pallet_avg": 2363.64,
     "seller_price": 60000, "difference_pct": 15.4, "verdict": "overpriced",
-    "quantity_mismatch": false, "notes": ["..."]
+    "quantity_mismatch": false, "pallet_size": "1200x800", "notes": ["..."]
   },
   "explanation": "short human-readable text",
-  "meta": {"model_version": "mock", "detector": "mock", "llm_provider": "none", "model_mode": "classified"}
+  "meta": {"model_version": "mock", "detector": "mock", "llm_provider": "none", "model_mode": "classified"},
+  "pallet_sizes": [{"size": "1200x800", "price": 2000}, {"size": "1200x1000", "price": 2300}]
 }
 ```
 
 ### Count-only model (`meta.model_mode == "count_only"`)
 The first trained model only counts pallets (one class `pallet`); type and grade are not recognised. Then:
 - every detection has `"type": "unknown", "grade": "unknown"`;
-- `summary.by_class` has a single row `{"type": "unknown", "grade": "unknown", "count": N, "unit_price": P, "subtotal": N*P}`, where `P` is the flat `unsorted_price` from `prices.yaml`;
-- `pricing.suggested_price` = `N * P`; `pricing.notes` starts (after the photo notes) with a note that the model only counts pallets and the price assumes the flat unsorted price, e.g. `"The model only counts pallets; it does not recognise type or grade. The price assumes the flat price for unsorted pallets, 2 200 KZT per pallet."`;
+- `summary.by_class` has a single row `{"type": "unknown", "grade": "unknown", "count": N, "unit_price": P, "subtotal": N*P}`, where `P` is the price of the chosen pallet size (`size_prices`, see "Pallet size"), or the flat `unsorted_price` of a table without sizes;
+- `pricing.suggested_price` = `N * P`; `pricing.notes` starts (after the photo notes) with a note that the model only counts pallets and which price is assumed, e.g. `"The model only counts pallets; it does not recognise type, grade or size. The price assumes 120×80 pallets at 2 000 KZT per pallet."` (without sizes: `"... The price assumes the flat price for unsorted pallets, 2 200 KZT per pallet."`);
 - verdict, quantity mismatch and all other rules are unchanged.
 
 `model_mode` is `"classified"` for the 6-class model (type x grade as before). The mock detector reports `"classified"` (random classes) unless the server runs with `PALLET_MOCK_MODE=count_only`, in which case it returns the same boxes as `unknown`/`unknown` and reports `"count_only"`, or `PALLET_MOCK_MODE=stack_block` (see below) (for frontend testing).
 
-If `unsorted_price` is missing from `prices.yaml`, the 6-class path works as before; a server whose loaded model is count-only (or `PALLET_MOCK_MODE=count_only`) refuses to start with a clear error, and pricing `unknown` detections (e.g. via `/api/reprice`) returns `503` naming `unsorted_price`.
+If `prices.yaml` has neither `unsorted_price` nor `size_prices`, the 6-class path works as before; a server whose loaded model is count-only (or `PALLET_MOCK_MODE=count_only`) refuses to start with a clear error, and pricing `unknown` detections (e.g. via `/api/reprice`) returns `503` naming `unsorted_price`.
 
 ### Stack + block model (`meta.model_mode == "stack_block"`)
 The team's default model. Used pallets are stacked in nested pairs (lower pallet upside down, upper one face up), so one box per pallet does not work; the model finds one box per front-row **stack** and one small box per **edge block** on one vertical edge of the stack. Every pallet has exactly one block on that edge. A stack usually starts and/or ends with a single pallet: a yard stack of 20 is 1 + 9 pairs + 1 (11 layers), a truck stack of 25 is 12 pairs + 1 (13 layers). Seen from the short (800 mm) face or from a corner, the two blocks of a pair stand side by side at the same height, so every pallet's block is visible; seen from the long face only one block per pair is visible. Then:
@@ -104,7 +116,7 @@ The team's default model. Used pallets are stacked in nested pairs (lower pallet
   - Measured error of `height` on synthetic perspective (pinhole camera, flat floor, rows of 2-4 stacks, 20 pallets per full stack, stacks with the long or the short face towards the camera, camera pitch +-10 degrees; the nearest stack counted by blocks; `backend/tests/test_stack_block.py`): mean absolute error 0.8 pallets (90 % within 2) when the row is roughly parallel to the photo (turned 0-10 degrees), 2.9 (90 % within 5) at 10-30 degrees, 4.0 (90 % within 6) at 30-70 degrees. Nothing measured on a single 2D box is truly distance- and orientation-invariant; a stack cut off by the photo edge is underestimated or overestimated. Prefer photos where every stack's edge blocks are visible, from a corner or the short face, or correct the count.
 - A column of at least 4 blocks outside every stack box that stands right above a counted stack is read as the top of a stack hidden behind it. When another counted stack's top is level with that column (within 12 % of its height), the hidden stack gets that stack's count: `box: null`, `unassigned: true`, `method: "height"`, `estimated: true`, and `pricing.notes` asks the user to check it. Without a level stack the column stays "blocks seen".
 - The user can correct any stack's count in the UI; the corrected stack is sent to `POST /api/reprice` with `method: "manual"`. The UI can also add a stack the model cannot see (hidden behind another stack, cut off by the frame): it is sent as one more stack of the photo with a new unique `id`, `box: null`, no blocks and `method: "manual"`; no server change is needed, because `/api/reprice` sums the stack counts it receives.
-- A server with a stack_block model (or `PALLET_MOCK_MODE=stack_block`) needs `unsorted_price`, like a count-only model.
+- A server with a stack_block model (or `PALLET_MOCK_MODE=stack_block`) needs `unsorted_price` or `size_prices`, like a count-only model. The pallet size choice (see "Pallet size") applies to these pallets.
 - Mock: `PALLET_MOCK_MODE=stack_block` returns 2-4 stacks per photo receding in perspective (stacks of 20 = 1 + 9 pairs + 1, 25 = 12 pairs + 1, and some smaller). The one or two nearest stacks get the blocks of one edge: usually pairs side by side (`blocks`; now and then one partner block is missing), about one in three seen from the long side with one block per layer (`pairs`); the far ones get no blocks (estimated by `height`); about one photo in five has no blocks at all (`default`). Deterministic per image.
 
 ### Photos
@@ -135,7 +147,7 @@ The team's default model. Used pallets are stacked in nested pairs (lower pallet
 - `meta.detector == "mock"` means no trained weights are loaded and the detections are not real.
 
 ## POST /api/reprice
-Re-computes `summary`, `pricing` and `explanation` after the user turns photos on or off (or corrects a stack count), without re-uploading photos, re-running detection or calling the LLM. Deterministic: the explanation is the template text, and every price comes from `prices.yaml` on the server.
+Re-computes `summary`, `pricing` and `explanation` after the user turns photos on or off, corrects a stack count, picks another pallet size or switches the language, without re-uploading photos, re-running detection or calling the LLM. Deterministic: the explanation is the template text, and every price comes from `prices.yaml` on the server.
 
 `application/json`:
 ```json
@@ -146,11 +158,15 @@ Re-computes `summary`, `pricing` and `explanation` after the user turns photos o
     ]},
     {"index": 1, "included": false, "detections": []}
   ],
-  "listing": {"claimed_quantity": 25, "city": "Almaty", "seller_price": 60000, "currency": "KZT"}
+  "listing": {"claimed_quantity": 25, "city": "Almaty", "seller_price": 60000, "currency": "KZT"},
+  "pallet_size": "1200x1000",
+  "lang": "ru"
 }
 ```
 - `photos`: 1..10 items, `index` an integer 0..9, unique; `included` a JSON boolean; `detections` as returned by `/api/analyze` for that photo. At most 2000 detections in total.
-- `stacks` (optional, stack_block mode): the photo's `stacks` as returned by `/api/analyze`, with any count the user changed and its `method` set to `"manual"`. When a photo has a non-empty `stacks` list, its count is the sum of these stack counts (the server trusts the counts, never prices); otherwise (absent, `null` or `[]`) the count is the number of `detections`, as before. Each stack: `id` integer 0..1000000, unique across the request; `count` integer 0..500; `method` `blocks`|`pairs`|`height`|`default`|`manual`; optional `unassigned` boolean. Other keys (`box`, `confidence`, `estimated`, `block_ids`, `layers`) are ignored; `estimated` is derived from `method`. At most 60 stacks per photo. The notes about estimated / user-set / unassigned stacks are rebuilt from these fields, so re-pricing an unchanged `/api/analyze` result gives the same `summary`, `pricing` and `explanation`.
+- `stacks` (optional, stack_block mode): the photo's `stacks` as returned by `/api/analyze`, with any count the user changed and its `method` set to `"manual"`. When a photo has a non-empty `stacks` list, its count is the sum of these stack counts (the server trusts the counts, never prices); otherwise (absent, `null` or `[]`) the count is the number of `detections`, as before. Each stack: `id` integer 0..1000000, unique across the request; `count` integer 0..500; `method` `blocks`|`pairs`|`height`|`default`|`manual`; optional `unassigned` boolean. Other keys (`box`, `confidence`, `estimated`, `block_ids`, `layers`) are ignored; `estimated` is derived from `method`. At most 60 stacks per photo. The notes about estimated / user-set / unassigned stacks are rebuilt from these fields, so re-pricing an unchanged `/api/analyze` result with the same `pallet_size` and `lang` gives the same `summary`, `pricing` and `explanation` (the template explanation; an LLM-written one is replaced by it).
+- `pallet_size` (optional): size of the unsorted pallets, a key of `size_prices`; `null`/omitted = `default_size`; unknown -> `422` (see "Pallet size"). Changing only the size re-prices the same counts.
+- `lang` (optional): `en` (default) or `ru`, the language of `explanation` and `pricing.notes`; other values -> `422`.
 - `listing`: the `listing` object from the `/api/analyze` response, or `null`/omitted. Its fields are optional; `claimed_quantity` and `seller_price` are non-negative integers or `null`, `city` at most 200 characters, `currency` at most 10 characters.
 - Each detection: `type`/`grade` from the enums above (including `unknown`; type and grade must be both `unknown` or both known, otherwise `422`), `confidence` in 0..1, `box` with finite coordinates in 0..100000 and `x1 < x2`, `y1 < y2`; `id` a non-negative integer.
 - Extra keys inside photo and detection objects are ignored, so the photo objects from `/api/analyze` may be sent back as they are with `included` changed (their `count`, `image`, `filename`, `duplicate_of` are not used). Any client-sent price, count or summary is never used: everything is recomputed. Unknown top-level keys and unknown `listing` keys are rejected.

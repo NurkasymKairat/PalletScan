@@ -1,3 +1,4 @@
+import { CITY_RU } from './cities';
 import type { en } from './en';
 
 function plural(n: number, one: string, few: string, many: string) {
@@ -174,6 +175,9 @@ export const ru: typeof en = {
   sum: "Итого",
   detector: "Детектор",
   provider: "Провайдер LLM",
+  cityName: (city: string) => CITY_RU[city] ?? city,
+  palletSizeTitle: "Размер паллет, см",
+  palletSizeHint: "Модель не различает размер паллет. Выберите его для всей партии — цена, оценка и пояснение пересчитаются.",
   vehicleTitle: "Где стоят паллеты",
   vehicleNone: "Без машины",
   vehicleTruck: "Фура",

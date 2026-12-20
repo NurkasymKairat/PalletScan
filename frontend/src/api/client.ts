@@ -6,6 +6,7 @@ import type {
   PhotoResult,
   RepriceRequest,
   RepriceResponse,
+  TextLanguage,
 } from '../types/api';
 
 const DEFAULT_API_URL = 'http://localhost:8000';
@@ -113,6 +114,7 @@ export async function analyzeLot(
   listingText: string,
   signal?: AbortSignal,
   t: Messages = en,
+  options: { lang?: TextLanguage; palletSize?: string | null } = {},
 ): Promise<NormalizedAnalyzeResponse> {
   const baseUrl = getApiBaseUrl();
   const formData = new FormData();
@@ -124,6 +126,8 @@ export async function analyzeLot(
   if (trimmedText.length > 0) {
     formData.append('listing_text', trimmedText);
   }
+  if (options.palletSize) formData.append('pallet_size', options.palletSize);
+  if (options.lang) formData.append('lang', options.lang);
 
   const data = await sendRequest(
     `${baseUrl}/api/analyze`,

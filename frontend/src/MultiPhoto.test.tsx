@@ -244,6 +244,7 @@ describe('multi-photo lots', () => {
         { index: 2, included: true, detections: photos[2].detections },
       ],
       listing: response.listing,
+      lang: 'en',
     });
 
     resolve(json(repriced(4)));
