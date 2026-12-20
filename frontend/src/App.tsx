@@ -1,4 +1,5 @@
 import { Logo } from './components/Logo';
+import { AboutDialog } from './components/AboutDialog';
 import { LanguageProvider, useT } from './i18n';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { analyzeLot, ApiClientError, repriceLot } from './api/client';
@@ -57,6 +58,7 @@ export function App() {
 
 function PalletApp() {
   const { t, language, changeLanguage } = useT();
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [photos, setPhotos] = useState<SelectedPhoto[]>([]);
   const [listingText, setListingText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -360,6 +362,10 @@ function PalletApp() {
           <span className="hidden rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 sm:inline-block">
             {t.types}
           </span>
+          <button type="button" data-testid="about-open" onClick={() => setAboutOpen(true)}
+            className="ml-auto shrink-0 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold text-slate-700 underline underline-offset-4 sm:ml-3 sm:text-sm">
+            {t.about}
+          </button>
           <div role="group" aria-label={t.language} className="ml-3 flex rounded-lg bg-slate-100 p-1">
             {(['ru', 'en'] as const).map((lang) => (
               <button key={lang} type="button" lang={lang} aria-pressed={language === lang}
@@ -371,6 +377,7 @@ function PalletApp() {
           </div>
         </div>
       </header>
+      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
 
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:py-8">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

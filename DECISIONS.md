@@ -178,3 +178,7 @@ Log of technical and tooling decisions. Newest at the bottom.
 - The trader uploaded a photo of a soldering iron on a desk and the site answered "1 pallet, 0 stacks". Cause: the model reported one false block and no stack, and for a photo with an empty stack list the code fell back to counting detections, which is right only for the older per-pallet model.
 - For the stack model a photo now counts the sum of its stacks, so no stack means 0 pallets and the "no pallets detected" explanation; `/api/reprice` treats an empty stack list the same way. A lone block is not a pallet: fewer than four blocks outside any stack were already ignored by the counting rule, this fallback bypassed it.
 - Not solved: the training data has few pictures without pallets, so false blocks and false stacks on unrelated photos are still possible; background pictures should be added to the next training run. Found by the trader on the live site; fixed with Claude Code, with a regression test.
+
+## 31. About window with a demo video
+- Nurkassym supplied a 40-second demo video of the app. It is shown in an "About" window opened from the header, not on the main screen, with a short description. The file was compressed from 31 MB to 3.4 MB (1280x720, H.264) and is not downloaded until the user presses play.
+- The video replays the interface with manually selected stacks and example prices (it says so on screen), so the window states that its numbers are examples. The window and the compression were done with Claude Code; how the video itself was produced is not recorded here.

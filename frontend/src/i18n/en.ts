@@ -1,6 +1,11 @@
 export const en = {
   title: "PalletScan — Pallet Lot Valuation",
   language: "Language",
+  about: "About",
+  aboutTitle: "What PalletScan is",
+  aboutClose: "Close",
+  aboutText: "Upload photos of pallet stacks and the listing text. The model finds the stacks and counts the pallets by their corner blocks, then the app prices the lot and compares it with the seller's price. The number of any stack can be corrected by hand.",
+  aboutVideoNote: "The video is a demo: prices and numbers in it are examples.",
   subtitle: "Used pallet lot inspection and purchase price estimator",
   types: "Euro & Standard Pallets",
   listing: "OLX listing text (optional)",
