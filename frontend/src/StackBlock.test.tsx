@@ -609,6 +609,8 @@ describe('vehicle estimate', () => {
     expect(screen.getByTestId('vehicle-total').textContent).toContain('300');   // 25 x 5 + 25 x 7
     fireEvent.click(screen.getByTestId('vehicle-truck7'));
     expect(screen.getByTestId('vehicle-total').textContent).toContain('375');   // 25 x 6 + 25 x 9
+    expect(screen.getByTestId('vehicle-usual').textContent).toContain('280');
+    expect(screen.getByTestId('vehicle-usual').className).toContain('amber');   // 375 is over the usual 320
     fireEvent.click(screen.getByTestId('vehicle-van'));
     expect(screen.getByTestId('vehicle-total').textContent).toContain('125');   // 25 x 2 + 25 x 3
   });

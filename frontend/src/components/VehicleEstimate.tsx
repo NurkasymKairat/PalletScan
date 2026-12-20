@@ -19,6 +19,12 @@ export const VEHICLE_ROWS: Record<Exclude<Vehicle, 'none'>, { face: number; side
   truck: { face: 11, side: 17 },
 };
 
+/** Usual full load named by the trader (stacks about 20 high, not up to the roof). */
+export const USUAL_LOAD: Partial<Record<Vehicle, [number, number]>> = {
+  truck5: [200, 250],
+  truck7: [280, 320],
+};
+
 /** Pallets of the visible row: stacks with a box, split by the face turned to the camera. */
 export function visibleRow(photos: PhotoResult[]): { face: number; side: number } {
   let face = 0;
@@ -172,6 +178,17 @@ export function VehicleEstimate({ photos, unitPrice, currency }: Props) {
               </span>
             )}
           </p>
+          {USUAL_LOAD[vehicle] && (
+            <p
+              data-testid="vehicle-usual"
+              className={`rounded-md px-2 py-1 text-xs ${
+                total > USUAL_LOAD[vehicle]![1] * 1.15 ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-600'
+              }`}
+            >
+              {t.vehicleUsual(USUAL_LOAD[vehicle]![0], USUAL_LOAD[vehicle]![1])}
+              {total > USUAL_LOAD[vehicle]![1] * 1.15 && ` ${t.vehicleOver}`}
+            </p>
+          )}
           <p className="text-xs text-slate-500">{t.vehicleHint}</p>
         </div>
       )}

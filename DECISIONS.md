@@ -171,3 +171,4 @@ Log of technical and tooling decisions. Newest at the bottom.
 
 ## 29. More vehicle sizes
 - The trader also loads 5-tonne and 7-tonne trucks (older Mercedes medium trucks), so the vehicle choice now has five options: no vehicle, van, 5 tonnes, 7 tonnes, 20-tonne trailer. Default rows in depth for the two new ones (5 and 7; 6 and 9) are computed from assumed body lengths of 6.2 m and 7.5 m. These lengths are my assumption, not measured on his trucks; the numbers stay editable and need his confirmation.
+- The trader then gave his usual loads: about 300 pallets on the 7-tonne truck and 200-250 on the 5-tonne one, with stacks not up to the roof. With stacks of 20 the default rows give 300 and 240, so the assumed lengths fit. The usual load is shown as a reference line, and the estimate is highlighted when it is more than 15 % above it.
